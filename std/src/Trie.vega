@@ -24,6 +24,9 @@ data Trie(a)
 empty : forall a. () -> Trie(a)
 empty() = Node({ prefix = [], next = ByteMap.empty(), value = Nothing })
 
+singleton : forall a. (String, a) -> Trie(a)
+singleton(key, value) = Node({ prefix = String.toByteArray(key), next = ByteMap.empty(), value = Just(value) })
+
 lookup : forall a. (Trie(a), String) -> Maybe(a)
 lookup(Node({ prefix, next, value }), string) = {
     if ArrayView.isPrefix({prefix = Array.view(prefix), full = String.view(string) }) then {
@@ -85,6 +88,52 @@ insert(Node({ prefix, next, value }), key, newValue) = {
             prefix = remainingNewPrefix, 
             next = ByteMap.empty(),
             value = Just(newValue)
+        }))
+
+        Node({ prefix = topLevelPrefix, next = topLevelNext, value = Nothing })
+    }
+}
+
+insertWith : forall a. (Trie(a), String, Maybe(a) -> a) -> Trie(a)
+insertWith(Node({ prefix, next, value }), key, f) = {
+    let sharedLength = ArrayView.sharedPrefixLength(Array.view(prefix), String.view(key))
+    if sharedLength == Array.length(prefix) then {
+        if (String.length(key) <= sharedLength) then {
+            -- The key exactly matched this node so we just override our value
+            Node({ prefix = prefix, next = next, value = Just(f(value)) })
+        } else {
+            let nextByte = String.read(key, sharedLength)
+            -- We drop the length of the prefix + the one byte that we're handling separately via the
+            -- ByteMap
+            let remainingKey = String.drop(key, sharedLength + 1)
+            let newNext = ByteMap.alter(next, nextByte, \existingNode -> match existingNode {
+                -- We don't share anything else so we can just keep the entire rest of the string as a compressed key
+                Nothing -> Just(Node({ prefix = String.toByteArray(remainingKey), next = ByteMap.empty(), value = Just(f(Nothing)) }))
+
+                Just(existing) -> Just(insertWith(existing, remainingKey, f))
+            })
+            Node({ prefix = prefix, next = newNext, value = value })
+        }
+    } else {
+        -- We need to split up the prefix
+        let topLevelPrefix = Array.take(prefix, sharedLength)
+        let nextByteFromPrevious = Array.read(prefix, sharedLength)
+        -- We drop one more since we also include one byte in the map
+        let remainingPrefixFromPrevious = Array.drop(prefix, sharedLength + 1)
+
+        let nextNewByte = String.read(key, sharedLength)
+        let remainingNewPrefix = String.toByteArray(String.drop(key, sharedLength + 1))
+
+        let topLevelNext = ByteMap.empty()
+        let shadow topLevelNext = ByteMap.insert(topLevelNext, nextByteFromPrevious, Node({ 
+            prefix = remainingPrefixFromPrevious, 
+            next = next, 
+            value = value
+        }))
+        let shadow topLevelNext = ByteMap.insert(topLevelNext, nextNewByte, Node({ 
+            prefix = remainingNewPrefix, 
+            next = ByteMap.empty(),
+            value = Just(f(Nothing))
         }))
 
         Node({ prefix = topLevelPrefix, next = topLevelNext, value = Nothing })

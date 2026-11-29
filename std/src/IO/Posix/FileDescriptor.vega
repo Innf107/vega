@@ -9,3 +9,6 @@ stdout() = FileDescriptor(1i32)
 
 stderr : () -> FileDescriptor
 stderr() = FileDescriptor(2i32)
+
+asRaw : FileDescriptor -> Int32
+asRaw(FileDescriptor(raw)) = raw

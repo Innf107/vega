@@ -57,6 +57,9 @@ replicateChar(char, length) = {
 length : String -> Int
 length(String({ content=_, offset=_, length })) = length
 
+isEmpty : String -> Bool
+isEmpty(string) = length(string) == 0
+
 unsafeRead : (String, Int) -> UInt8
 unsafeRead(String({content, offset, length}), index) = unsafeReadArray(content, offset + index)
 
@@ -260,5 +263,26 @@ toByteStream(String({ content, offset, length })) = Array.sliceToStream({ array=
 view : String -> ArrayView(UInt8)
 view(string) = ArrayView.fromFunction({ read = \i -> read(string, i), length = length(string) })
 
+-- O(|prefix|)
 isPrefix : { prefix : String, full : String } -> Bool
 isPrefix({ prefix, full }) = ArrayView.isPrefix({ prefix = view(prefix), full = view(full) })
+
+-- O(|prefix|)
+stripPrefix : { prefix : String, full : String } -> Maybe(String)
+stripPrefix({ prefix, full }) = {
+    let sharedLength = ArrayView.sharedPrefixLength(view(prefix), view(full))
+    if sharedLength == length(prefix) then {
+        Just(drop(full, length(prefix)))
+    } else {
+        Nothing
+    }
+}
+
+-- If 'prefix' is a prefix of 'full', remove it.
+-- Otherwise return 'full' unchanged.
+-- O(|prefix|)
+trimPrefix : { prefix : String, full : String } -> String
+trimPrefix({ prefix, full }) = match stripPrefix({ prefix = prefix, full = full }) {
+    Just(trimmed) -> trimmed
+    Nothing -> full
+}

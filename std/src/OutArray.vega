@@ -66,3 +66,10 @@ withOutArray(capacity, fillOutArray) = {
     Array.unsafeFreezeSlice({ array = buffer, offset = 0, length = sizeFilled})
 }
 
+unsafeWithFillPointer : forall r. (OutArray(UInt8), Pointer(UInt8) -> Int) -> Int
+unsafeWithFillPointer(OutArray(outArray), cont) = {
+    let offset = Ref.read(outArray.nextIndex)
+    let amountWritten = Array.unsafeWithPointerAtOffsetMutable(outArray.buffer, offset, cont)
+    Ref.add(outArray.nextIndex, amountWritten)
+    amountWritten
+}

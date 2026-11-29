@@ -1,18 +1,15 @@
 import std:IO/Posix (printFD)
+import std:IO/Posix (exit)
 import std:IO/Posix/FileDescriptor (stderr)
+import std:IO/Posix/Error (ErrorCode)
 import std:String
 
-
-external exit : Int32 -> ()
 
 -- TODO: this should do something smarter but we don't have that just yet
 panic : forall a. String -> a
 panic(message) = {
     printFD(stderr(), String.append("\e[31mPANIC: ", message))
-    exit(1i32)
-
-    -- this will never run but we need to include it since exit technically returns ()
-    panic(message)
+    exit(ErrorCode(1u8))
 }
 
 panicAll : forall a. Array(String) -> a

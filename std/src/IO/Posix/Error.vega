@@ -1,0 +1,62 @@
+
+import std:IO/Posix/FileDescriptor (stderr)
+import std:IO/Posix (printFD, exit)
+import std:String
+
+import internal:Internal (debugInt, int32ToInt, intToInt32, intToUInt8)
+import internal:Internal
+
+data ErrorCode = ErrorCode(UInt8)
+
+rawErrorCode : ErrorCode -> UInt8
+rawErrorCode(ErrorCode(uint8)) = uint8
+
+truncateToErrorCode : Int32 -> ErrorCode
+truncateToErrorCode(int32) = {
+    let int = int32ToInt(int32)
+    if int < 0 then ErrorCode(intToUInt8(0 - int)) else ErrorCode(intToUInt8(int))
+}
+
+errno : () -> ErrorCode
+errno() = truncateToErrorCode(Internal.errno())
+
+fatalError : String -> ()
+fatalError(message) = {
+    printFD(stderr(), String.concatArray(["\e[1m\e[31mFATAL ERROR: ", message, "\e[0m"]))
+    exit(ErrorCode(1u8))
+}
+
+handleNegative : (String, Int32) -> Int32
+handleNegative(operation, valueOrErrorCode) = {
+    if int32ToInt(valueOrErrorCode) < 0 then {
+        printFD(stderr(), String.concatArray(["\e[1m\e[31mFATAL ERROR: ", operation, " failed\e[0m"]))
+        -- ouch 
+        exit(truncateToErrorCode(valueOrErrorCode))
+        valueOrErrorCode
+    } else {
+        valueOrErrorCode
+    }
+}
+
+handleNonZeroErrno : (String, Int32) -> ()
+handleNonZeroErrno(operation, result) = {
+    if int32ToInt(result) != 0 then {
+        printFD(stderr(), String.concatArray(["\e[1m\e[31mFATAL ERROR: ", operation, " failed\e[0m"]))
+        exit(errno())
+    } else {}
+}
+
+handleNegativeErrno64 : (String, Int) -> Int
+handleNegativeErrno64(operation, result) = {
+    if result < 0 then {
+        printFD(stderr(), String.concatArray(["\e[1m\e[31mFATAL ERROR: ", operation, " failed\e[0m"]))
+        exit(errno())
+        result
+    } else {
+        result
+    }
+}
+
+handleNegativeErrno : (String, Int32) -> Int32
+handleNegativeErrno(operation, result) = intToInt32(handleNegativeErrno64(operation, int32ToInt(result)))
+

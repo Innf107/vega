@@ -7,6 +7,7 @@ import internal:Internal
     , unsafeReadMutableArray
     , offsetPointerBytes
     , unsafeArrayContents
+    , unsafeMutableArrayContents
     , unsafeFreezeArray
     , unsafeCoerce
     , arrayLength
@@ -199,6 +200,12 @@ unsafeWithPointerAtOffset : forall r. (Array(UInt8), Int, Pointer(UInt8) -> r) -
 unsafeWithPointerAtOffset(array, offset, cont) = {
     cont(offsetPointerBytes(unsafeArrayContents(array), offset))
 }
+
+unsafeWithPointerAtOffsetMutable : forall r. (MutableArray(UInt8), Int, Pointer(UInt8) -> r) -> r
+unsafeWithPointerAtOffsetMutable(array, offset, cont) = {
+    cont(offsetPointerBytes(unsafeMutableArrayContents(array), offset))
+}
+
 
 fromView : forall a. ArrayView(a) -> Array(a)
 fromView(view) = generate(ArrayView.length(view), \i -> ArrayView.read(view, i))

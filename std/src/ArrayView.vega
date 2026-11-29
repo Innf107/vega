@@ -77,6 +77,11 @@ foldr(view, nil, cons) = loop go(acc = nil, index = length(view) - 1) -> {
     }
 }
 
+-- O(1)
+reverse : forall a. ArrayView(a) -> ArrayView(a)
+reverse(view) = fromFunction({ length = length(view), read = \i -> read(view, length(view) - i - 1) })
+
+-- O(n)
 sum : ArrayView(Int) -> Int
 sum(view) = foldl(view, 0, \x y -> x + y)
 
@@ -114,6 +119,15 @@ stripPrefix({ prefix, full }) = if isPrefix({ prefix = prefix, full = full }) th
     Nothing
 }
 
+isSuffix : { full : ArrayView(UInt8), suffix : ArrayView(UInt8) } -> Bool
+-- reverse is O(1) on ArrayViews so this is still fast
+isSuffix({ full, suffix }) = isPrefix({ prefix = reverse(suffix), full = reverse(full) })
+
+stripSuffix : { full : ArrayView(UInt8), suffix : ArrayView(UInt8) } -> Maybe(ArrayView(UInt8))
+stripSuffix({ full, suffix }) = match stripPrefix({ full = reverse(full), prefix = reverse(suffix) }) {
+    Nothing -> Nothing
+    Just(reverseStripped) -> Just(reverse(reverseStripped))
+}
 
 -- O(1)
 take : forall a. (ArrayView(a), Int) -> ArrayView(a)

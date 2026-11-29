@@ -1,6 +1,7 @@
 import std:String
 import std:UInt8
 import std:Maybe
+import std:Maybe (Maybe, Just, Nothing)
 import std:Array
 
 import stdtest:Framework (Category, Test, test, expectPass)
@@ -36,5 +37,12 @@ tests() = [
             ( String.concatArray(["Heat", " ", "from ", "fire", ",", " fi", "re from", " ", "heat", "."])
             , "Heat from fire, fire from heat."
             )
+    }),
+    expectPass("splitAtFirstByte", \ -> {
+        match (String.splitAtFirstByte("abcXdef", 88u8), String.splitAtFirstByte("abcXdefXghi", 88u8)) {
+            (Just((found1, rest1)), Just((found2, rest2))) -> 
+                String.equal(found1, "abc") && String.equal(rest1, "def")
+                && String.equal(found2, "abc") && String.equal(rest2, "defXghi")
+        }
     })
 ]
