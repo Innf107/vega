@@ -145,7 +145,7 @@ open(path, openMode) = {
         ReadWrite -> 2i32
         Append -> 1024i32
     }
-    let fd = String.withCString(path, \pathCString -> {
+    let fd = String.unsafeWithCString(path, \pathCString -> {
         Raw.open(pathCString, openFlags)
     })
     if int32ToInt(fd) < 0 then {

@@ -59,6 +59,7 @@ data Primop
     | UnsafeThawArray
     | -- Pointer operations
       NullPointer
+    | PointerEqual
     | OffsetPointerBytes
     | -- JS specifics
       CodePoints
@@ -111,6 +112,7 @@ primopVarName = \case
     UnsafeFreezeArray -> "unsafeFreezeArray"
     UnsafeThawArray -> "unsafeThawArray"
     NullPointer -> "nullPointer"
+    PointerEqual -> "pointerEqual"
     OffsetPointerBytes -> "offsetPointerBytes"
     CodePoints -> "codePoints"
     Int8ToInt -> "int8ToInt"
@@ -235,6 +237,7 @@ primopType = \case
     UnsafeFreezeArray -> forall_ "a" \a -> [mutableArrayType @@ [a]] --> arrayType @@ [a]
     UnsafeThawArray -> forall_ "a" \a -> [arrayType @@ [a]] --> mutableArrayType @@ [a]
     NullPointer -> forall_ "a" \a -> [] --> pointerType @@ [a]
+    PointerEqual -> forall_ "a" \a -> [pointerType @@ [a], pointerType @@ [a]] --> boolType
     OffsetPointerBytes -> forall_ "a" \a -> [pointerType @@ [a], intType] --> pointerType @@ [a]
     CodePoints -> [stringType] --> arrayType @@ [int32Type]
     Panic -> forall_ "a" \a -> [stringType] --> a
@@ -280,6 +283,7 @@ primopRepresentation primop arguments = case primop of
     UnsafeFreezeArray -> ([Core.ArrayRep (argument 0)], Core.ArrayRep (argument 0))
     UnsafeThawArray -> ([Core.ArrayRep (argument 0)], Core.ArrayRep (argument 0))
     NullPointer -> ([], pointerRep)
+    PointerEqual -> ([pointerRep, pointerRep], boolRep)
     OffsetPointerBytes -> ([pointerRep, intRep 64], pointerRep)
     CodePoints -> ([stringRepresentation], Core.ArrayRep (intRep 32))
     Panic -> ([stringRepresentation], argument 0)

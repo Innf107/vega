@@ -833,6 +833,7 @@ compilePrimopCall builder primop arguments representationArguments returnReprese
         UnsafeThawArray -> compileUnsafeThawArray builder arguments returnRepresentation varName
         UnsafeMutableArrayContents -> compileUnsafeArrayContents builder arguments returnRepresentation varName
         NullPointer -> pure $ Layout.scalarCompoundValue LLVM.constNullPointer
+        PointerEqual -> compilePointerEqual builder arguments returnRepresentation varName
         OffsetPointerBytes -> compileOffsetPointerBytes builder arguments returnRepresentation varName
         CodePoints -> undefined
         Int8ToInt -> compileIntConversion Signed 64 builder arguments returnRepresentation varName
@@ -950,6 +951,14 @@ compileUnsafeArrayContents builder arguments _returnRepresentation varName = cas
         unmanagedPointer <- LLVMBuilder.buildAddrSpaceCast builder boxedArrayPointer LLVM.pointerType "unmanaged"
         Layout.scalarCompoundValue <$> buildGEPOffset builder unmanagedPointer (Heap.arrayContentOffset) varName
     _ -> panic $ "unsafeReadArray called with incorrect number of arguments: [" <> Pretty.intercalateDoc ", " (fmap pretty arguments) <> "]"
+
+compilePointerEqual :: (Compile es) => LLVMBuilder.Builder -> Seq MIR.Variable -> Representation -> Text -> Eff es CompoundValue
+compilePointerEqual builder arguments _returnRepresentation varName = case arguments of
+    [pointer1Var, pointer2Var] -> do
+        pointer1 <- Layout.assertBoxed <$> lookupVarValue pointer1Var
+        pointer2 <- Layout.assertBoxed <$> lookupVarValue pointer2Var
+        Layout.scalarCompoundValue <$> LLVMBuilder.buildICmp builder LLVM.IntEQ pointer1 pointer2 varName
+    _ -> panic $ "pointerEqual called with incorrect number of arguments: [" <> Pretty.intercalateDoc ", " (fmap pretty arguments) <> "]"
 
 compileOffsetPointerBytes :: (Compile es) => LLVMBuilder.Builder -> Seq MIR.Variable -> Representation -> Text -> Eff es CompoundValue
 compileOffsetPointerBytes builder arguments _returnRepresentation varName = case arguments of

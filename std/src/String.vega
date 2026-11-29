@@ -95,8 +95,8 @@ append(string1, string2) = {
     String({ content = unsafeFreezeArray(combinedArray), offset = 0, length = length1 + length2 })
 }
 
-withCString : forall a. (String, (Pointer(UInt8) -> a)) -> a
-withCString(string, cont) = {
+unsafeWithCString : forall a. (String, (Pointer(UInt8) -> a)) -> a
+unsafeWithCString(string, cont) = {
     let String({content, offset, length}) = string
     let arrayWithTrailingNull = replicateMutableArray(length + 1, 0u8)
     copyArray({

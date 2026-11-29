@@ -1,0 +1,29 @@
+import internal:Internal
+import std:Array
+
+-- Allocate a space for a value to be written to and return a pointer to it that lives
+-- for the duration of this function's execution.
+--
+-- Trying to access the pointer after 'unsafeAllocaReturn' returns has undefined behavior.
+-- If the continuation never writes to the pointer, accessing the returned `a` value has undefined behavior.
+--
+-- Even under these restrictions, this is only actually safe to use with types that don't
+-- contain any Boxed values but we don't have a way of expressing that nicely just yet
+unsafeAllocaReturn : forall a r. (Pointer(a) -> r) -> (a, r)
+unsafeAllocaReturn(cont) = {
+    let array = Internal.unsafeUninitializedMutableArray(1)
+    let pointer = Internal.unsafeMutableArrayContents(array)
+    let result = cont(pointer)
+    let writtenValue = Array.readMutable(array, 0)
+    (writtenValue, result)
+}
+
+-- Like 'unsafeAllocaReturn' but does not return a result from the continuation
+unsafeAllocaReturn_ : forall a. (Pointer(a) -> ()) -> a
+unsafeAllocaReturn_(cont) = {
+    let (x, _) = unsafeAllocaReturn(cont)
+    x
+}
+
+cast : forall a b. Pointer(a) -> Pointer(b)
+cast(pointer) = Internal.unsafeCoerce(pointer)

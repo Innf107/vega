@@ -326,6 +326,7 @@ primopJSFunction = \case
             _ -> error "unreachable"
         )
     Builtins.NullPointer -> panic "nullPointer is not available on the JS backend"
+    Builtins.PointerEqual -> panic "pointerEqual is not available on the JS backend"
     Builtins.OffsetPointerBytes -> panic "offsetPointerBytes is not available on the JS backend"
     Builtins.CodePoints -> asJSFunction 1 "internal$codePoints"
     -- TODO: make these conversions do truncations where applicable
