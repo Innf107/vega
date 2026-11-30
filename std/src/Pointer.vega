@@ -27,3 +27,9 @@ unsafeAllocaReturn_(cont) = {
 
 cast : forall a b. Pointer(a) -> Pointer(b)
 cast(pointer) = Internal.unsafeCoerce(pointer)
+
+equal : forall a. (Pointer(a), Pointer(a)) -> Bool
+equal(pointer1, pointer2) = Internal.pointerEqual(pointer1, pointer2)
+
+null : forall a. () -> Pointer(a)
+null() = Internal.nullPointer()

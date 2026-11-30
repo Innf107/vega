@@ -1,2 +1,9 @@
 
 data Bool = False | True
+
+-- TODO: make this an expression
+not : Bool -> Bool
+not(x) = match x {
+    False -> True
+    True -> False
+}

@@ -5,12 +5,14 @@ module Vega.Package (
     -- * Configuration
     PackageConfig,
     Dependency (..),
+    NativeDependency(..),
     Backend (..),
     name,
     sourceDirectory,
     entryPoint,
     backend,
     dependencies,
+    nativeDependencies,
 
     -- * Config Files
     PackageConfigPresence (..),
@@ -48,6 +50,10 @@ import Vega.Util (decodeOsPathUnchecked)
 data Dependency = LocalDependency {src :: OsPath}
     deriving (Generic, Show)
 
+newtype NativeDependency = ByName { name :: Text }
+    deriving stock (Generic, Show, Eq)
+    deriving newtype (Hashable, FromJSON, ToJSON)
+
 instance FromJSON Dependency where
     parseJSON :: Value -> Parser Dependency
     parseJSON = Aeson.withObject "dependency" \object -> do
@@ -67,6 +73,7 @@ data PackageConfigContents = MkPackageConfigContents
     , entryPoint :: Maybe Text
     , backend :: Maybe Backend
     , dependencies :: Maybe (Seq Dependency)
+    , nativeDependencies :: Maybe (HashSet NativeDependency)
     }
     deriving (Generic, Show)
 
@@ -128,6 +135,11 @@ backend config = case config.contents.backend of
 
 dependencies :: PackageConfig -> Seq Dependency
 dependencies config = case config.contents.dependencies of
+    Nothing -> []
+    Just dependencies -> dependencies
+
+nativeDependencies :: PackageConfig -> HashSet NativeDependency
+nativeDependencies config = case config.contents.nativeDependencies of
     Nothing -> []
     Just dependencies -> dependencies
 

@@ -60,12 +60,13 @@ import Vega.Effect.DebugEmit qualified as DebugEmit
 import Vega.Effect.GraphPersistence (GraphData (..), GraphPersistence)
 import Vega.Effect.GraphPersistence qualified as GraphPersistence
 import Vega.Effect.Output.Static.Local (Output, output, runOutputList, runOutputSeq)
+import Vega.Effect.Output.Static.Local.HashSet qualified as Output.HashSet
 import Vega.Effect.Trace (Category (..), Trace, trace, traceEnabled, whenTraceEnabled)
 import Vega.Effect.Unique.Static.Local (runNewUnique)
 import Vega.Error (CompilationError (..), RenameErrorSet (..))
 import Vega.Error qualified as Error
 import Vega.Lexer qualified as Lexer
-import Vega.Package (Dependency (..), PackageConfig)
+import Vega.Package (Dependency (..), PackageConfig, NativeDependency)
 import Vega.Package qualified as Package
 import Vega.Panic (panic)
 import Vega.Parser qualified as Parser
@@ -77,6 +78,7 @@ import Vega.Seq.NonEmpty (NonEmpty, pattern NonEmpty)
 import Vega.Syntax
 import Vega.TypeCheck qualified as TypeCheck
 import Vega.Util (decodeOsPathUnchecked, viaList)
+import qualified Data.HashSet as HashSet
 
 data CompilationResult
     = CompilationSuccessful
@@ -243,7 +245,10 @@ rebuild =
             pure (CompilationFailed{errors = errors <> [Panic exception]})
   where
     go = do
-        ((), dependencyErrors) <- runOutputSeq @CompilationError loadDependencies
+        (((), dependencyErrors), nativeDependencies) <- 
+            Output.HashSet.runOutputHashSet @NativeDependency 
+            $ runOutputSeq @CompilationError loadDependencies
+        let ?nativeDependencies = nativeDependencies
         case dependencyErrors of
             NonEmpty _ -> pure (CompilationFailed{errors = dependencyErrors})
             Empty -> do
@@ -259,7 +264,7 @@ rebuild =
                             Right () -> pure (CompilationSuccessful)
                     errors -> pure (CompilationFailed{errors = errors})
 
-loadDependencies :: (Output CompilationError :> es, Driver es) => Eff es ()
+loadDependencies :: (Output CompilationError :> es, Output.HashSet.Output NativeDependency :> es, Driver es) => Eff es ()
 loadDependencies = do
     -- TODO: this should let the backend decide how to load dependencies (or not) instead
     -- of always re-compiling them
@@ -280,10 +285,11 @@ loadDependencies = do
                     output (Error.DriverError (Error.UnableToParsePackageConfig filePath parseError))
                 Right dependency -> do
                     errors <- trackSourceChanges dependency
+                    Output.HashSet.outputHashSet (Package.nativeDependencies dependency)
                     for_ errors \error -> output (DependencyError{dependencyName = Package.name dependency, error})
     trace Driver "Finished loading dependencies"
 
-compileBackend :: (Error Error.DriverError :> es, Driver es) => Eff es ()
+compileBackend :: (Error Error.DriverError :> es, ?nativeDependencies :: HashSet NativeDependency, Driver es) => Eff es ()
 compileBackend = do
     let entryPoint = Package.entryPoint ?mainPackage
 
@@ -411,7 +417,8 @@ compileBackend = do
                 -- TODO: put this somewhere more sensible
                 writeFileBS "libvega_runtime.a" runtimeArchive
 
-                {-# SCC "linker" #-} runProcess $ callProcess linkerCommand ["out.o", "libvega_runtime.a"]
+                let dependencyLinkerFlags = fmap (\(Package.ByName dependency) -> toString $ "-l" <> dependency) (HashSet.toList ?nativeDependencies)
+                {-# SCC "linker" #-} runProcess $ callProcess linkerCommand (["out.o", "libvega_runtime.a"] <> dependencyLinkerFlags)
                 removeFile "out.o"
                 removeFile "libvega_runtime.a"
         _ -> undefined
@@ -423,10 +430,11 @@ findLinker :: (FileSystem :> es, Error Error.DriverError :> es) => Eff es FilePa
 findLinker = do
     findExecutable "clang" >>= \case
         Just path -> pure path
-        Nothing ->
-            findExecutable "gcc" >>= \case
+        Nothing -> findExecutable "gcc" >>= \case
                 Just path -> pure path
-                Nothing -> throwError_ $ Error.NoLinkerFound
+                Nothing -> findExecutable "cc" >>= \case
+                    Just path -> pure path
+                    Nothing -> throwError_ $ Error.NoLinkerFound
 
 getLastKnownRenamed :: (Driver es) => DeclarationName -> Eff es (Maybe (Declaration Renamed))
 getLastKnownRenamed name = do

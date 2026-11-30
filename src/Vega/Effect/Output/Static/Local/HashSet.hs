@@ -1,4 +1,4 @@
-module Vega.Effect.Output.Static.Local.HashSet (Output, output, runOutputHashSet) where
+module Vega.Effect.Output.Static.Local.HashSet (Output, output, outputHashSet, runOutputHashSet) where
 
 import Relude hiding (toList)
 
@@ -15,6 +15,9 @@ data Output (o :: Type) :: Effect
 
 output :: forall o es. (Output o :> es, Hashable o) => o -> Eff es ()
 output o = stateStaticRep (\(OutputRep set) -> ((), OutputRep (HashSet.insert o set)))
+
+outputHashSet :: forall o es. (Output o :> es, Hashable o) => HashSet o -> Eff es ()
+outputHashSet new = stateStaticRep (\(OutputRep set) -> ((), OutputRep (HashSet.union set new)))
 
 type instance DispatchOf (Output o) = Static NoSideEffects
 newtype instance StaticRep (Output o) = OutputRep (HashSet o)

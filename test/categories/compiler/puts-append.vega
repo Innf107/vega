@@ -2,7 +2,7 @@
 
 import internal:Internal (debugInt)
 
-import std:String (append, withCString)
+import std:String (append, unsafeWithCString)
 
 external puts : Pointer(UInt8) -> ()
 
@@ -12,6 +12,6 @@ id(x) = x
 main : () -> ()
 main() = {
     let string = append("abc", "123")
-    withCString(string, \pointer -> puts(pointer))
+    unsafeWithCString(string, \pointer -> puts(pointer))
 }
 

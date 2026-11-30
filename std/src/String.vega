@@ -10,6 +10,7 @@ import std:Int
 import std:Panic (panic)
 import std:Stream (Stream)
 
+import internal:Internal
 import internal:Internal 
     ( replicateMutableArray
     , arrayLength
@@ -27,7 +28,7 @@ import internal:Internal
 -- Vega.Builtins in the compiler.
 data String = String({ content : Array(UInt8), length : Int, offset : Int })
 
--- O(n)
+-- O(1)
 fromByteArray : Array(UInt8) -> String
 -- This function is wired into the compiler. If you change anything about its signature or name,
 -- update stringFromByteArrayFunction in Vega.Builtins in the compiler.
@@ -108,6 +109,19 @@ unsafeWithCString(string, cont) = {
     })
     cont(unsafeMutableArrayContents(arrayWithTrailingNull))
 }
+
+external strlen : Pointer(UInt8) -> Int
+external memcpy : (Pointer(UInt8), Pointer(UInt8), UInt) -> ()
+
+unsafeFromCStringLength : forall a. (Pointer(UInt8), Int) -> String
+unsafeFromCStringLength(cstring, length) = {
+    let arrayWithTrailingNull = Internal.unsafeUninitializedMutableArray(length + 1)
+    memcpy(unsafeMutableArrayContents(arrayWithTrailingNull), cstring, Internal.intToUInt(length + 1))
+    fromByteArray(Internal.unsafeFreezeArray(arrayWithTrailingNull))
+}
+
+unsafeFromCString : forall a. Pointer(UInt8) -> String
+unsafeFromCString(cstring) = unsafeFromCStringLength(cstring, strlen(cstring))
 
 concatList : forall a. List(String) -> String
 concatList(list) = {
