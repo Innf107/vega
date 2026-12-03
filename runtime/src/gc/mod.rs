@@ -6,6 +6,7 @@ use roots::{ShadowStackFrame, for_stack_roots};
 
 use crate::{
     allocation::{AllocationState, allocate_generic, finish_block},
+    either::Either,
     gc::{
         block::BlockPointer,
         generations::{MAJOR_HEAP, initialize_generations, major_heap, nursery},
@@ -144,10 +145,28 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
         let relocated_heap_object = evacuate(&mut gc_state, *stack_root);
         *stack_root = relocated_heap_object;
     });
-    for_remembered_set(thread_state, |stack_root| unsafe {
-        let relocated_heap_object = evacuate(&mut gc_state, *stack_root);
-        *stack_root = relocated_heap_object;
-    });
+
+    if !collect_major_heap {
+        for_remembered_set(thread_state, |remembered_object| unsafe {
+            match HeapObject::as_handle(remembered_object) {
+                HeapObjectHandle::Null => return,
+                HeapObjectHandle::ForwardPointer(_) => panic!("forward pointer in remembered set"),
+                HeapObjectHandle::Boxed(_) => {
+                    panic!("immutable (Boxed) object in remembered set")
+                }
+                HeapObjectHandle::Array(_) | HeapObjectHandle::StaticArray(_) => {}
+            }
+            scavenge(&mut gc_state, remembered_object);
+
+            // SAFETY: This is thread safe because of the invariant that each object is contained in
+            // at most one remembered set. So two concurrent threads will never scavenge the
+            // same remembered object and we can safely set the header without synchronization here.
+            HeapObject::set_header_unsynchronized(
+                remembered_object,
+                HeapObject::header(remembered_object).without_remembered(),
+            );
+        });
+    }
 
     loop {
         // TODO: this will be much more interesting once it is multi-threaded
@@ -318,8 +337,13 @@ unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut He
                 HeapObject::set_header_unsynchronized(
                     to_space_allocation,
                     HeapObject::header(to_space_allocation)
-                        .without_remembered()
-                        .set_generation(GenerationIndex::MAJOR),
+                        .set_generation(GenerationIndex::MAJOR)
+                        // After optimizations, this should be entirely free since we need to modify the header anyway
+                        // and it's actually critical since major collections won't actually process the remembered set
+                        // and so won't clear the remembered bit directly.
+                        // However, major generations *do* evacuate all objects including the ones in the remembered set
+                        // so if we clear the bit here it will definitely be cleared in that case.
+                        .without_remembered(),
                 )
             }
             unsafe {
@@ -349,7 +373,8 @@ unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut He
 /// Once every object has been scavenged, garbage collection has completed.
 ///
 /// SAFETY: the pointer has to point to a valid heap object.
-/// In particular, it must *NOT* point to a forwarding pointer
+/// In particular, it must *NOT* point to a forwarding pointer.
+/// Null pointers are allowed however.
 unsafe fn scavenge(state: &mut GCState, heap_object: *mut HeapObject) {
     // SAFETY:
     let handle = unsafe { HeapObject::as_handle(heap_object) };

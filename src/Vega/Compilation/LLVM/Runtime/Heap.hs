@@ -68,3 +68,10 @@ arrayLengthOffset = 8
 -- This includes the size of the header
 arrayContentOffset :: Int
 arrayContentOffset = 16
+
+majorRememberedBitMask :: Word64
+majorRememberedBitMask = 0b110
+
+isMajorButNotRemembered :: Word64
+isMajorButNotRemembered = 0b010
+

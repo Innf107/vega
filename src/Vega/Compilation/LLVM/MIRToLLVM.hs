@@ -910,8 +910,10 @@ compileReplicateArray builder arguments returnRepresentation varName = case argu
 
         _ <- buildArrayStore builder valueLayout array index initialValue
 
+        finalLoopBlock <- LLVMBuilder.getInsertBlock builder
+
         incremented <- LLVMBuilder.buildNUWAdd builder index (LLVM.constInt LLVM.int64Type 1 False) ""
-        LLVM.Phi.addIncoming index [(incremented, loopBlock)]
+        LLVM.Phi.addIncoming index [(incremented, finalLoopBlock)]
         isInRange <- LLVMBuilder.buildICmp builder LLVM.IntULT incremented sizeValue ""
         _ <- LLVMBuilder.buildCondBr builder isInRange loopBlock completedBlock
 
@@ -1319,6 +1321,30 @@ buildArrayStore builder layout array index value = do
     contents <- buildGEPOffset builder array Heap.arrayContentOffset "contents"
     pointer <- LLVMBuilder.buildGetElementPtr builder (LLVM.arrayType LLVM.int8Type (fromIntegral $ Size.inBytes (Layout.strideAtRest layout))) contents [index] ""
     buildComplexStore builder layout value pointer
+
+    case Layout.boxedCount layout of
+        -- If there are no boxed pointers, we don't need a write barrier
+        0 -> pure ()
+        _ -> do
+            header <- LLVMBuilder.buildLoad builder LLVM.int64Type array "header"
+            let mask = LLVM.constInt LLVM.int64Type Heap.majorRememberedBitMask False
+            tagBit <- LLVMBuilder.buildAnd builder header mask "remembered"
+            -- We branch to the slow path if the remembered bit was *not* set (since that means we should set it)
+            -- \*and* this is a major heap object (since otherwise we don't need to remember it)
+            shouldRemember <- LLVMBuilder.buildICmp builder LLVM.IntEQ tagBit (LLVM.constInt LLVM.int64Type Heap.isMajorButNotRemembered False) ""
+
+            slowPathBlock <- LLVM.appendBasicBlock ?function "write-barrier"
+            continuationBlock <- LLVM.appendBasicBlock ?function ""
+
+            _ <- LLVMBuilder.buildCondBr builder shouldRemember slowPathBlock continuationBlock
+
+            LLVMBuilder.positionBuilderAtEnd builder slowPathBlock
+
+            _ <- buildRuntimeCall builder "vega_add_to_remembered_set" [threadStatePointer, array] ""
+            _ <- LLVMBuilder.buildBr builder continuationBlock
+            
+            LLVMBuilder.positionBuilderAtEnd builder continuationBlock
+
 
 buildArrayLoad :: (Compile es) => LLVMBuilder.Builder -> Layout -> LLVM.Value -> LLVM.Value -> Text -> Eff es CompoundValue
 buildArrayLoad builder layout array index varName = do

@@ -387,9 +387,7 @@ impl Header {
         }
     }
 
-    // Remove the remembered set bit.
-    // We should do this whenever we're copying objects to to-space since
-    // it doesn't require any synchronization or extra effort that way
+    // Remove the bit that indicates that this is part of the remembered set.
     pub fn without_remembered(self) -> Self {
         Self {
             info_table_pointer_with_tags: self
@@ -406,8 +404,10 @@ impl Header {
     //
     // SAFETY: This must not race any non-atomic modifications
     pub unsafe fn try_set_remembered(&self) -> bool {
-        self.info_table_pointer_with_tags
-            .try_set_tag_atomically::<REMEMBERED_TAG>()
+        unsafe {
+            self.info_table_pointer_with_tags
+                .try_set_tag_atomically::<REMEMBERED_TAG>()
+        }
     }
 }
 

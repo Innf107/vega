@@ -33,6 +33,7 @@ data RuntimeDefinitions = MkRuntimeDefinitions
     , vega_register_allocation :: Definition
     , vega_collect_garbage :: Definition
     , vega_debug_recursive_integrity_check :: Definition
+    , vega_add_to_remembered_set :: Definition
     }
 
 defineFunction :: (MonadIO io) => LLVM.Module -> Text -> Bool -> AttributeFunctionType -> io Definition
@@ -73,6 +74,8 @@ declareRuntimeDefinitions module_ = do
 
     vega_debug_recursive_integrity_check <- defineFunction module_ "vega_debug_recursive_integrity_check" False $ attributeFunctionType [(LLVM.pointerTypeWithAddressSpace 1, [])] (LLVM.voidType, [])
 
+    vega_add_to_remembered_set <- defineFunction module_ "vega_add_to_remembered_set" False $ attributeFunctionType [(LLVM.pointerType, []), (Layout.boxedPointerType, [])] (LLVM.voidType, [])
+
     pure
         ( MkRuntimeDefinitions
             { vega_allocate_boxed
@@ -88,5 +91,6 @@ declareRuntimeDefinitions module_ = do
             , vega_register_allocation
             , vega_collect_garbage
             , vega_debug_recursive_integrity_check
+            , vega_add_to_remembered_set
             }
         )

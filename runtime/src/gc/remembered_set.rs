@@ -13,20 +13,23 @@ use crate::{
 ----------------------------------------
 We track remembered sets in regular heap blocks.
 This is useful for a few reasons
-1) we don't need a separate memory allocator for the remembered set
-2) insertion is extremely fast (bump pointer allocation + overflow check)
-3) any time there are at most 510 live mutable heap objects that have been modified
+1) We don't need a separate memory allocator for the remembered set
+2) Insertion is extremely fast (bump pointer allocation + overflow check)
+3) Any time there are at most 510 live mutable heap objects that have been modified
    by this thread since the last GC, we will only use up a single static block
-4) we can free the entire remembered set after each collection by just freeing the block list
+4) We can free the entire remembered set after each collection by just freeing the block list
    and grabbing a new block from the block allocator (both very fast)
 
 To avoid unnecessary contention between threads, each thread keeps its own remembered set.
 This means that the full remembered set is really the union of each thread's remembered set,
 but that is okay since we will have to look at every thread during a GC anyway.
 
-What is nice about this property is that it also does not matter *which* thread claims an object for its remembered set.
-We do need them to synchronize with a CAS, but we don't need a loop around it since as soon as any thread has
-added an object to its remembered set, other threads can stop caring about it.
+This has two very nice properties:
+1) If two threads race to claim an object for their remembered set, the loser can just give up
+   instead of having to loop until it gets its turn.
+2) Every object is contained in at most one remembered set. This means that we can process
+   remembered sets concurrently without synchronization since we know they are going
+   to be disjoint.
 */
 
 // SAFETY: object must point to a valid heap object and must bit be null
@@ -36,9 +39,9 @@ pub unsafe extern "C" fn vega_add_to_remembered_set(
     object: *mut HeapObject,
 ) {
     let header = unsafe { &*HeapObject::header_pointer(object) };
-    let already_remembered = unsafe { header.try_set_remembered() };
+    let remembered_by_this_thread = unsafe { header.try_set_remembered() };
     // another thread already set the remembered set so we don't need to do anything
-    if already_remembered {
+    if !remembered_by_this_thread {
         return;
     }
 
@@ -73,7 +76,7 @@ pub unsafe extern "C" fn vega_add_to_remembered_set(
 
 pub fn for_remembered_set(
     thread_state: &mut ThreadState,
-    mut action: impl FnMut(*mut *mut HeapObject),
+    mut action: impl FnMut(*mut HeapObject),
 ) {
     let current_block = unsafe {
         BlockPointer::from_heap_object_pointer(
@@ -84,7 +87,7 @@ pub fn for_remembered_set(
         .first_heap_object_pointer()
         .cast::<*mut HeapObject>();
     while current_pointer < thread_state.remembered_set_pointer {
-        action(current_pointer);
+        action(unsafe { *current_pointer });
         current_pointer = unsafe { current_pointer.add(1) }
     }
 
@@ -95,7 +98,7 @@ pub fn for_remembered_set(
         let mut pointer = block.first_heap_object_pointer().cast::<*mut HeapObject>();
 
         while pointer < limit {
-            action(pointer);
+            action(unsafe { *pointer });
             pointer = unsafe { pointer.add(1) };
         }
     });

@@ -1,0 +1,23 @@
+-- type: print(2)
+import internal:Internal (collectGarbage, debugInt)
+import std:String
+import std:Int
+import std:Array
+import std:ArrayView
+import std:IO/Posix (print)
+import std:Ref
+
+main : () -> ()
+main() = {
+    let ref = Ref.new(box(1));
+    collectGarbage(True);
+    Ref.write(ref, box(2));
+    collectGarbage(False);
+    -- if not for the write barrier, the box inside the ref should now have been gc'd
+
+    -- create a bunch of objects to try and force a memory corruption
+    let array = Array.generate(1000, \i -> box(i))
+    let sum = ArrayView.sum(ArrayView.map(Array.view(array), \x -> unbox(x)))
+
+    debugInt(unbox(Ref.read(ref)))
+}

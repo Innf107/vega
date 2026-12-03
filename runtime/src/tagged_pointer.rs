@@ -60,6 +60,14 @@ impl<T, const ALIGNMENT: usize> TaggedPointer<T, ALIGNMENT> {
         let atomic = unsafe { AtomicPtr::from_ptr(pointer_to_underlying) };
 
         let current_value = atomic.load(Ordering::SeqCst);
+        // We need to return early if the thread is already set since otherwise we would
+        // try to override it with the same value it already was, which would make
+        // the CAS succeed and spuriously return true even though we didn't actively set
+        // the bit
+        if current_value.addr() & (1 << INDEX) != 0 {
+            return false;
+        }
+
         let new_value = current_value.map_addr(|address| address | (1 << INDEX));
 
         loop {
