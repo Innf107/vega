@@ -96,6 +96,11 @@ impl HeapObject {
             unsafe { (*object).header }
         }
     }
+    // SAFETY: the pointer must point to a valid heap object and must *not* be a null pointer
+    pub unsafe fn header_pointer(object: *mut HeapObject) -> *mut Header {
+        debug_assert!(!object.is_null());
+        unsafe { &raw mut (*object).header }
+    }
 
     // SAFETY: This function must not race with any other accesses to the header.
     // TODO: This is really only safe in a single-threaded context and we should get
@@ -297,10 +302,10 @@ Layout:
 
 Normal heap object:
 ```rs
-64                  3          2            1   0
-┌───────────────────┬──────────┬────────────┬───┐
-│info table pointer │ (unused) │ generation │ 0 │
-└───────────────────┴──────────┴────────────┴───┘
+64                  3            2            1   0
+┌───────────────────┬────────────┬────────────┬───┐
+│info table pointer │ remembered │ generation │ 0 │
+└───────────────────┴────────────┴────────────┴───┘
 ```
 Forward pointer:
 ```rs
@@ -309,11 +314,16 @@ Forward pointer:
 │ forward pointer   │ (unused)              │ 1 │
 └───────────────────┴───────────────────────┴───┘
 ```
+
+See Note [Remembered set representation] in crate::gc::remembered_set for details
+about the 'remembered' bit.
 */
 
 const FORWARD_POINTER_TAG: u8 = 0;
 const GENERATION_TAG: u8 = 1;
+const REMEMBERED_TAG: u8 = 2;
 
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Header {
     info_table_pointer_with_tags: TaggedPointer<InfoTable, HEAP_ALIGNMENT>,
@@ -375,6 +385,17 @@ impl Header {
                 .info_table_pointer_with_tags
                 .set_tag::<GENERATION_TAG>(generation.is_major()),
         }
+    }
+
+    // Atomically set the remembered bit of this heap object.
+    //
+    // Returns false if the bit was already set
+    // (this probably means that it was set by a concurrent thread
+    // but it will also happen if the bit was set before calling this function)
+    //
+    // SAFETY: This must not race any non-atomic modifications
+    pub unsafe fn try_set_remembered(&self) -> bool {
+        self.info_table_pointer_with_tags.try_set_tag_atomically::<REMEMBERED_TAG>()
     }
 }
 

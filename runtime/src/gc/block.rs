@@ -139,6 +139,16 @@ impl NonEmptyBlockList {
         }
         self.length_in_blocks += 1;
     }
+    pub fn for_blocks(&self, mut action: impl FnMut(BlockPointer)) {
+        let mut pointer = self.first;
+        loop {
+            action(pointer);
+            match unsafe { (*pointer.descriptor()).next } {
+                None => return,
+                Some(next) => pointer = next,
+            }
+        }
+    }
 }
 
 pub struct BlockList {
@@ -216,6 +226,13 @@ impl BlockList {
         match &self.contents {
             None => 0,
             Some(non_empty) => non_empty.length_in_blocks,
+        }
+    }
+
+    pub fn for_blocks(&self, action: impl FnMut(BlockPointer)) {
+        match &self.contents {
+            None => {}
+            Some(non_empty) => non_empty.for_blocks(action),
         }
     }
 }

@@ -1,4 +1,6 @@
+use std::{hint::cold_path, sync::atomic::{AtomicPtr, Ordering}};
 
+#[repr(C)]
 pub struct TaggedPointer<T, const ALIGNMENT: usize> {
     pointer: *const T,
 }
@@ -48,5 +50,37 @@ impl<T, const ALIGNMENT: usize> TaggedPointer<T, ALIGNMENT> {
         };
         debug_assert_eq!(result.get_tag::<INDEX>(), value);
         result
+    }
+    // Try to set the given tag atomically.
+    // Returns true on success and false if the tag was already set (e.g. by a concurrent thread)
+    //
+    // SAFETY: This must not race any calls to `set_tag`
+    pub unsafe fn try_set_tag_atomically<const INDEX: u8>(&self) -> bool {
+        let pointer_to_underlying = (&self.pointer) as *const *const T as *mut *mut T;
+        let atomic = unsafe { AtomicPtr::from_ptr(pointer_to_underlying) };
+
+        let current_value = atomic.load(Ordering::SeqCst);
+        let new_value = current_value.map_addr(|address| address | (1 << INDEX));
+
+        loop {
+            match atomic.compare_exchange(
+                current_value,
+                new_value,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                // we succeeded
+                Ok(_) => return true,
+                Err(changed_value) => {
+                    if (changed_value.addr() & (1 << INDEX)) != 0 {
+                        // another thread won the race but it also set the tag we wanted to set
+                        return false;
+                    } else {
+                        cold_path();
+                        // another thread changed something else but did not set our bit so we need to try again
+                    }
+                }
+            }
+        }
     }
 }

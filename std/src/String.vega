@@ -281,6 +281,10 @@ view(string) = ArrayView.fromFunction({ read = \i -> read(string, i), length = l
 isPrefix : { prefix : String, full : String } -> Bool
 isPrefix({ prefix, full }) = ArrayView.isPrefix({ prefix = view(prefix), full = view(full) })
 
+-- O(|suffix|)
+isSuffix : { full : String, suffix : String } -> Bool
+isSuffix({ suffix, full }) = ArrayView.isSuffix({ suffix = view(suffix), full = view(full) })
+
 -- O(|prefix|)
 stripPrefix : { prefix : String, full : String } -> Maybe(String)
 stripPrefix({ prefix, full }) = {

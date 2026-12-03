@@ -6,13 +6,10 @@ use roots::{ShadowStackFrame, for_stack_roots};
 
 use crate::{
     allocation::{AllocationState, allocate_generic, finish_block}, gc::{
-        block::BlockPointer,
-        generations::{MAJOR_HEAP, initialize_generations, major_heap, nursery},
-        integrity::{
+        block::BlockPointer, generations::{MAJOR_HEAP, initialize_generations, major_heap, nursery}, integrity::{
             register_major_heap_allocation, reset_tracked_allocations,
             vega_check_allocation_integrity, vega_debug_recursive_integrity_check,
-        },
-        roots::debug_stack_roots,
+        }, remembered_set::{for_remembered_set, free_remembered_set}, roots::debug_stack_roots,
     }, heap::{
         ForwardPointer, GenerationIndex, HEAP_ALIGNMENT, HeapObject,
         HeapObjectHandle, round_up_to_heap_alignment,
@@ -24,6 +21,7 @@ pub mod block_allocator;
 pub mod generations;
 pub mod integrity;
 pub mod roots;
+pub mod remembered_set;
 
 pub fn initialize_gc(settings: &RuntimeSettings) {
     let page_size = unsafe { sysconf(_SC_PAGESIZE) } as usize;
@@ -135,10 +133,8 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
         finish_block(thread_state, &nursery().used_blocks, |_, _| false);
     }
 
-    for_stack_roots(shadow_stack_pointer, |stack_root| unsafe {
-        let relocated_heap_object = evacuate(&mut gc_state, *stack_root);
-        *stack_root = relocated_heap_object;
-    });
+    for_stack_roots(shadow_stack_pointer, |root| evacuate_root(&mut gc_state, root));
+    for_remembered_set(thread_state, |root| evacuate_root(&mut gc_state, root));
 
     loop {
         // TODO: this will be much more interesting once it is multi-threaded
@@ -214,6 +210,10 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
         block_allocator::free_block_list(used_blocks);
     }
 
+    // We do en-masse promotion so since every heap object is now part of the major heap, we
+    // can't have any more old->young pointers and can free each thread's remembered set.
+    free_remembered_set(thread_state);
+
     if collect_major_heap {
         // We only swap the major heap semispaces if we are doing a major collection and have
         // actually collected the objects in the major heap.
@@ -266,6 +266,13 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
 
     // println!("GC end");
     // TODO: release other threads *now*, doing so earlier could race the resizing above.
+}
+
+pub fn evacuate_root(gc_state: &mut GCState, stack_root: *mut *mut HeapObject) {
+    unsafe {
+        let relocated_heap_object = evacuate(gc_state, *stack_root);
+        *stack_root = relocated_heap_object;
+    };
 }
 
 /// SAFETY: heap_object must point to a valid heap object or a forward pointer
