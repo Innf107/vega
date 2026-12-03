@@ -5,23 +5,31 @@ use libc::{_SC_PAGESIZE, sysconf};
 use roots::{ShadowStackFrame, for_stack_roots};
 
 use crate::{
-    allocation::{AllocationState, allocate_generic, finish_block}, gc::{
-        block::BlockPointer, generations::{MAJOR_HEAP, initialize_generations, major_heap, nursery}, integrity::{
+    allocation::{AllocationState, allocate_generic, finish_block},
+    gc::{
+        block::BlockPointer,
+        generations::{MAJOR_HEAP, initialize_generations, major_heap, nursery},
+        integrity::{
             register_major_heap_allocation, reset_tracked_allocations,
             vega_check_allocation_integrity, vega_debug_recursive_integrity_check,
-        }, remembered_set::{for_remembered_set, free_remembered_set}, roots::debug_stack_roots,
-    }, heap::{
-        ForwardPointer, GenerationIndex, HEAP_ALIGNMENT, HeapObject,
-        HeapObjectHandle, round_up_to_heap_alignment,
-    }, settings::{RuntimeSettings, settings}, thread::ThreadState,
+        },
+        remembered_set::{for_remembered_set, free_remembered_set},
+        roots::debug_stack_roots,
+    },
+    heap::{
+        ForwardPointer, GenerationIndex, HEAP_ALIGNMENT, HeapObject, HeapObjectHandle,
+        round_up_to_heap_alignment,
+    },
+    settings::{RuntimeSettings, settings},
+    thread::ThreadState,
 };
 
 pub mod block;
 pub mod block_allocator;
 pub mod generations;
 pub mod integrity;
-pub mod roots;
 pub mod remembered_set;
+pub mod roots;
 
 pub fn initialize_gc(settings: &RuntimeSettings) {
     let page_size = unsafe { sysconf(_SC_PAGESIZE) } as usize;
@@ -73,7 +81,6 @@ fn allocate_for_evacuation(gc_state: &mut GCState, size: usize) -> *mut HeapObje
     }
     pointer
 }
-
 
 #[unsafe(no_mangle)]
 pub extern "C" fn vega_collect_garbage(
@@ -133,8 +140,14 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
         finish_block(thread_state, &nursery().used_blocks, |_, _| false);
     }
 
-    for_stack_roots(shadow_stack_pointer, |root| evacuate_root(&mut gc_state, root));
-    for_remembered_set(thread_state, |root| evacuate_root(&mut gc_state, root));
+    for_stack_roots(shadow_stack_pointer, |stack_root| unsafe {
+        let relocated_heap_object = evacuate(&mut gc_state, *stack_root);
+        *stack_root = relocated_heap_object;
+    });
+    for_remembered_set(thread_state, |stack_root| unsafe {
+        let relocated_heap_object = evacuate(&mut gc_state, *stack_root);
+        *stack_root = relocated_heap_object;
+    });
 
     loop {
         // TODO: this will be much more interesting once it is multi-threaded
@@ -268,13 +281,6 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
     // TODO: release other threads *now*, doing so earlier could race the resizing above.
 }
 
-pub fn evacuate_root(gc_state: &mut GCState, stack_root: *mut *mut HeapObject) {
-    unsafe {
-        let relocated_heap_object = evacuate(gc_state, *stack_root);
-        *stack_root = relocated_heap_object;
-    };
-}
-
 /// SAFETY: heap_object must point to a valid heap object or a forward pointer
 unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut HeapObject {
     if !state.collect_major_heap
@@ -311,7 +317,9 @@ unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut He
             unsafe {
                 HeapObject::set_header_unsynchronized(
                     to_space_allocation,
-                    HeapObject::header(to_space_allocation).set_generation(GenerationIndex::MAJOR),
+                    HeapObject::header(to_space_allocation)
+                        .without_remembered()
+                        .set_generation(GenerationIndex::MAJOR),
                 )
             }
             unsafe {
@@ -396,4 +404,3 @@ unsafe fn scavenge(state: &mut GCState, heap_object: *mut HeapObject) {
         }
     }
 }
-
