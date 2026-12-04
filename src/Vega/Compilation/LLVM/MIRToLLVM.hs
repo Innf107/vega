@@ -488,11 +488,10 @@ compileInstruction builder = \case
                 -- so it should not have addrspace(1). Instead, we load it as a regular addrspace(0) pointer and only cast it
                 -- to addrspace(1) once we have fully initialized it.
                 -- (and we hope that LLVM optimizations are not going to break this reasoning)
-                allocationPointer <- LLVMBuilder.buildLoad builder LLVM.pointerType allocationPointerPointer "allocationPointer"
+                allocationPointer <- LLVMBuilder.buildLoad builder LLVM.pointerType allocationPointerPointer 8 "allocationPointer"
                 allocationAddress <- LLVMBuilder.buildPtrToInt builder allocationPointer LLVM.int64Type "allocationAddress"
                 allocationLimitPointer <- buildGEPOffset builder threadStatePointer Thread.threadStateAllocationLimitOffset ""
-                allocationLimit <- LLVMBuilder.buildLoad builder LLVM.int64Type allocationLimitPointer "allocationLimit"
-                LLVM.setAlignment allocationLimit 8
+                allocationLimit <- LLVMBuilder.buildLoad builder LLVM.int64Type allocationLimitPointer 8 "allocationLimit"
                 remainingSize <- LLVMBuilder.buildSub builder allocationLimit allocationAddress "remainingSize"
                 enoughSpace <- LLVMBuilder.buildICmp builder LLVM.IntUGT remainingSize allocationSizeConstant "enoughSpace"
 
@@ -509,7 +508,7 @@ compileInstruction builder = \case
                 LLVMBuilder.positionBuilderAtEnd builder fastPathBlock
                 fastPathPointer <- LLVMBuilder.buildAddrSpaceCast builder allocationPointer Layout.boxedPointerType ""
                 newAllocationPointer <- buildGEPOffset builder allocationPointer allocationSize ""
-                _ <- LLVMBuilder.buildStore builder newAllocationPointer allocationPointerPointer
+                _ <- LLVMBuilder.buildStore builder newAllocationPointer allocationPointerPointer 8
                 _ <- LLVMBuilder.buildBr builder continuationBlock
 
                 LLVMBuilder.positionBuilderAtEnd builder continuationBlock
@@ -524,7 +523,7 @@ compileInstruction builder = \case
                 -- The heap object should contain a header for a new *nursery* object
                 -- Fortunately the tag bit for the generation is 0 for nursery objects
                 -- so we can just pass the info table pointer on.
-                _ <- LLVMBuilder.buildStore builder layoutInfoTablePointer memoryPointer
+                _ <- LLVMBuilder.buildStore builder layoutInfoTablePointer memoryPointer (Alignment.toInt heapAlignment)
                 registerAllocation builder memoryPointer
 
                 dataPointer <- buildGEPOffset builder memoryPointer Heap.headerSize (renderVariable var <> ".data")
@@ -942,8 +941,7 @@ compileArrayLength builder arguments _returnRepresentation varName = case argume
     [array] -> do
         array <- Layout.assertBoxed <$> lookupVarValue array
         lengthPointer <- buildGEPOffset builder array Heap.arrayLengthOffset "lengthPtr"
-        loadInstruction <- LLVMBuilder.buildLoad builder LLVM.int64Type lengthPointer varName
-        LLVM.setAlignment loadInstruction 8
+        loadInstruction <- LLVMBuilder.buildLoad builder LLVM.int64Type lengthPointer 8 varName
         pure (Layout.scalarCompoundValue loadInstruction)
     _ -> panic $ "arrayLength called with incorrect number of arguments: [" <> Pretty.intercalateDoc ", " (fmap pretty arguments) <> "]"
 
@@ -1264,24 +1262,21 @@ copyElement builder sourceLocation sourceValue targetLocation targetLayout targe
         Layout.BoxedScalar index -> case elementValueOrOffset of
             Left elementValue -> Layout.fillBoxed targetValueBuilder index elementValue
             Right (pointer, _size, alignment) -> do
-                elementValue <- LLVMBuilder.buildLoad builder Layout.boxedPointerType pointer "source"
-                LLVM.setAlignment elementValue (Alignment.toInt alignment)
+                elementValue <- LLVMBuilder.buildLoad builder Layout.boxedPointerType pointer (Alignment.toInt alignment) "source"
                 Layout.fillBoxed targetValueBuilder index elementValue
         Layout.DecomposedScalar index -> case elementValueOrOffset of
             Left elementValue -> Layout.fillDecomposed targetValueBuilder index elementValue
             Right (pointer, _size, alignment) -> do
                 let llvmType = Layout.decomposedScalars targetLayout `Seq.index` index
 
-                elementValue <- LLVMBuilder.buildLoad builder llvmType pointer "source"
-                LLVM.setAlignment elementValue (Alignment.toInt alignment)
+                elementValue <- LLVMBuilder.buildLoad builder llvmType pointer (Alignment.toInt alignment) "source"
                 Layout.fillDecomposed targetValueBuilder index elementValue
         Layout.UnboxedOffset{inFlightOffsetInBytes = targetOffset, size = targetSize, alignment = targetAlignment} -> case Layout.unboxedBuilderPointer targetValueBuilder of
             Nothing -> panic "Trying to copy to unboxed offset of a value builder without an unboxed segment"
             Just targetBasePointer -> case elementValueOrOffset of
                 Left elementValue -> do
                     targetPointer <- buildGEPOffset builder targetBasePointer targetOffset "target"
-                    storeInstruction <- LLVMBuilder.buildStore builder elementValue targetPointer
-                    LLVM.setAlignment storeInstruction (Alignment.toInt targetAlignment)
+                    _ <- LLVMBuilder.buildStore builder elementValue targetPointer (Alignment.toInt targetAlignment)
                     pure ()
                 Right (sourcePointer, sourceSize, sourceAlignment) -> do
                     assert (Size.inBits sourceSize == Size.inBits targetSize)
@@ -1301,13 +1296,13 @@ buildComplexStore builder layout value baseTargetPointer = do
     assert (Layout.boxedCount layout == length (Layout.boxedValues value))
     forIndexed_ (Layout.boxedValues value) \boxedValue boxedIndex -> do
         targetPointer <- buildGEPOffset builder baseTargetPointer (Layout.atRestBoxedOffset layout boxedIndex) "target_ptr.boxed"
-        _ <- LLVMBuilder.buildStore builder boxedValue targetPointer
+        _ <- LLVMBuilder.buildStore builder boxedValue targetPointer (Alignment.toInt Layout.boxedPointerAlignment)
         pure ()
 
     assert (length (Layout.decomposedScalars layout) == length (Layout.decomposedScalarValues value))
     forIndexed_ (Layout.decomposedScalarValues value) \scalarValue scalarIndex -> do
         targetPointer <- buildGEPOffset builder baseTargetPointer (Layout.atRestDecomposedScalarOffset layout scalarIndex) "target_ptr.scalar"
-        _ <- LLVMBuilder.buildStore builder scalarValue targetPointer
+        _ <- LLVMBuilder.buildStore builder scalarValue targetPointer (Alignment.toInt (Layout.atRestDecomposedScalarAlignment layout scalarIndex))
         pure ()
 
     for_ @Maybe (Layout.unboxedPointer value) \unboxedSourcePointer -> do
@@ -1327,8 +1322,7 @@ buildArrayStore builder layout array index value = do
         -- If there are no boxed pointers, we don't need a write barrier
         0 -> pure ()
         _ -> do
-            header <- LLVMBuilder.buildLoad builder LLVM.int64Type array "header"
-            LLVM.setAlignment header 8
+            header <- LLVMBuilder.buildLoad builder LLVM.int64Type array 8 "header"
             -- We don't actually need this access to be atomic
             -- (it's okay if two threads race, as long as at least one actually performs the write barrier)
             -- but a normal load would lead to undefined behavior
@@ -1394,11 +1388,12 @@ buildLoadAsReference builder layout basePointer varName = runSTE \s -> do
 
     for_ @[] [0 .. Layout.boxedCount layout - 1] \boxedIndex -> do
         boxPointer <- buildGEPOffset builder basePointer (Layout.atRestBoxedOffset layout boxedIndex) (varName <> ".boxed")
-        value <- LLVMBuilder.buildLoad builder Layout.boxedPointerType boxPointer ""
+        value <- LLVMBuilder.buildLoad builder Layout.boxedPointerType boxPointer (Alignment.toInt Layout.boxedPointerAlignment) ""
         Layout.fillBoxed valueBuilder boxedIndex value
     forIndexed_ (Layout.decomposedScalars layout) \scalarType scalarIndex -> do
         scalarPointer <- buildGEPOffset builder basePointer (Layout.atRestDecomposedScalarOffset layout scalarIndex) (varName <> ".scalar")
-        value <- LLVMBuilder.buildLoad builder scalarType scalarPointer ""
+        let alignment = Alignment.toInt (Layout.atRestDecomposedScalarAlignment layout scalarIndex)
+        value <- LLVMBuilder.buildLoad builder scalarType scalarPointer alignment ""
         Layout.fillBoxed valueBuilder scalarIndex value
 
     Layout.buildValue valueBuilder
@@ -1409,11 +1404,12 @@ buildComplexLoad builder layout basePointer varName = runSTE \s -> do
 
     for_ @[] [0 .. Layout.boxedCount layout - 1] \boxedIndex -> do
         boxPointer <- buildGEPOffset builder basePointer (Layout.atRestBoxedOffset layout boxedIndex) (varName <> ".boxed")
-        value <- LLVMBuilder.buildLoad builder Layout.boxedPointerType boxPointer ""
+        value <- LLVMBuilder.buildLoad builder Layout.boxedPointerType boxPointer 8 ""
         Layout.fillBoxed valueBuilder boxedIndex value
     forIndexed_ (Layout.decomposedScalars layout) \scalarType scalarIndex -> do
         scalarPointer <- buildGEPOffset builder basePointer (Layout.atRestDecomposedScalarOffset layout scalarIndex) (varName <> ".scalar")
-        value <- LLVMBuilder.buildLoad builder scalarType scalarPointer ""
+        let alignment = Alignment.toInt (Layout.atRestDecomposedScalarAlignment layout scalarIndex)
+        value <- LLVMBuilder.buildLoad builder scalarType scalarPointer alignment ""
         Layout.fillDecomposed valueBuilder scalarIndex value
     for_ @Maybe (Layout.unboxedBuilderPointer valueBuilder) \targetPointer -> do
         sourcePointer <- buildGEPOffset builder basePointer (Layout.atRestUnboxedOffset layout) ""
@@ -1431,10 +1427,8 @@ fillLocation builder valueBuilder location value = case location of
         Nothing -> panic "Trying to fill unboxed offset location of a value builder without an unboxed segment"
         Just pointer -> do
             contentPointer <- buildGEPOffset builder pointer offset ""
-            storeInstruction <- LLVMBuilder.buildStore builder value contentPointer
-            -- We don't need the size here, but the alignment could be higher than the natural alignment that
-            -- LLVM expects so we can set it explicitly
-            LLVM.setAlignment storeInstruction (Alignment.toInt alignment)
+            _ <- LLVMBuilder.buildStore builder value contentPointer (Alignment.toInt alignment)
+            pure ()
 
 {- | Build a @getelementptr@ instruction pointing at a constant offset given in bytes.
 The offset is assumed to be in-bounds.

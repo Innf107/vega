@@ -10,7 +10,7 @@ import Vega.Pretty qualified as Pretty
 newtype Alignment = MkAlignment {alignment :: Int}
     deriving (Eq, Ord, Show)
 
-fromValue :: Int -> Alignment
+fromValue :: HasCallStack => Int -> Alignment
 fromValue value
     | Bits.popCount value == 1 = MkAlignment value
     | otherwise = panic $ "Trying to create alignment value with non-power of 2 value" Pretty.<+> number value

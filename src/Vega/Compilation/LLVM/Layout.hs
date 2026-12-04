@@ -14,6 +14,7 @@ module Vega.Compilation.LLVM.Layout (
     decomposedStride,
     atRestBoxedOffset,
     atRestDecomposedScalarOffset,
+    atRestDecomposedScalarAlignment,
     atRestUnboxedOffset,
     atRestOffsetInBytes,
     atRestLLVMType,
@@ -80,6 +81,7 @@ module Vega.Compilation.LLVM.Layout (
 
     -- * GC types
     boxedPointerType,
+    boxedPointerAlignment,
     boxedNullPointer,
 ) where
 
@@ -108,7 +110,7 @@ import Vega.Debug (showHeadConstructor)
 import Vega.Effect.ST (STE, runSTE)
 import Vega.OutArray (OutArray)
 import Vega.OutArray qualified as OutArray
-import Vega.Panic (assertIn, assertWithIn, panic, assert)
+import Vega.Panic (assert, assertIn, assertWithIn, panic)
 import Vega.Pretty (Pretty, number, pretty, (<+>))
 import Vega.Pretty qualified as Pretty
 import Vega.Seq.NonEmpty (NonEmpty ((:<||)), maximum, pattern NonEmpty)
@@ -203,6 +205,9 @@ details layout = layout.details
 
 boxedPointerType :: (?context :: LLVM.Context) => LLVM.Type
 boxedPointerType = LLVM.pointerTypeWithAddressSpace 1
+
+boxedPointerAlignment :: Alignment
+boxedPointerAlignment = Alignment.fromValue 8
 
 boxedNullPointer :: (?context :: LLVM.Context) => LLVM.Value
 boxedNullPointer = LLVM.constNull boxedPointerType
@@ -320,6 +325,14 @@ atRestDecomposedScalarOffset :: Layout -> Int -> Int
 atRestDecomposedScalarOffset layout scalarIndex = assertInBounds scalarIndex (length (decomposedScalars layout)) do
     let (_, scalarSegmentOffset) = layout.decomposedScalars `Seq.index` scalarIndex
     layout.boxedCount * Size.inBytes pointerSize + scalarSegmentOffset
+
+atRestDecomposedScalarAlignment :: HasCallStack => Layout -> Int -> Alignment
+atRestDecomposedScalarAlignment layout scalarIndex = assertInBounds scalarIndex (length (decomposedScalars layout)) do
+    let offset = atRestDecomposedScalarOffset layout scalarIndex
+    let totalAlignment = alignment layout
+    case offset `mod` Alignment.toInt totalAlignment of
+        0 -> totalAlignment
+        remainingOffset -> Alignment.fromValue remainingOffset
 
 atRestUnboxedOffset :: Layout -> Int
 atRestUnboxedOffset layout = layout.boxedCount * Size.inBytes pointerSize + Size.inBytes (decomposedStride layout)
