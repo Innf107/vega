@@ -492,6 +492,7 @@ compileInstruction builder = \case
                 allocationAddress <- LLVMBuilder.buildPtrToInt builder allocationPointer LLVM.int64Type "allocationAddress"
                 allocationLimitPointer <- buildGEPOffset builder threadStatePointer Thread.threadStateAllocationLimitOffset ""
                 allocationLimit <- LLVMBuilder.buildLoad builder LLVM.int64Type allocationLimitPointer "allocationLimit"
+                LLVM.setAlignment allocationLimit 8
                 remainingSize <- LLVMBuilder.buildSub builder allocationLimit allocationAddress "remainingSize"
                 enoughSpace <- LLVMBuilder.buildICmp builder LLVM.IntUGT remainingSize allocationSizeConstant "enoughSpace"
 
@@ -1327,6 +1328,12 @@ buildArrayStore builder layout array index value = do
         0 -> pure ()
         _ -> do
             header <- LLVMBuilder.buildLoad builder LLVM.int64Type array "header"
+            LLVM.setAlignment header 8
+            -- We don't actually need this access to be atomic
+            -- (it's okay if two threads race, as long as at least one actually performs the write barrier)
+            -- but a normal load would lead to undefined behavior
+            LLVMBuilder.setOrdering header LLVM.AtomicOrderingSequentiallyConsistent
+
             let mask = LLVM.constInt LLVM.int64Type Heap.majorRememberedBitMask False
             tagBit <- LLVMBuilder.buildAnd builder header mask "remembered"
             -- We branch to the slow path if the remembered bit was *not* set (since that means we should set it)

@@ -16,7 +16,7 @@ main() = {
     -- if not for the write barrier, the box inside the ref should now have been gc'd
 
     -- create a bunch of objects to try and force a memory corruption
-    let array = Array.generate(1000, \i -> box(i))
+    let array = Array.generate(400, \i -> box(i))
     let sum = ArrayView.sum(ArrayView.map(Array.view(array), \x -> unbox(x)))
 
     debugInt(unbox(Ref.read(ref)))

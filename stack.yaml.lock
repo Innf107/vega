@@ -12,15 +12,15 @@ packages:
   original:
     hackage: hashtables-1.4.2
 - completed:
-    commit: fb530ed7a0a0877cfbd7655ce2c0679bffff8610
+    commit: a46071b57973ddbcca0675e6609b824709a733cc
     git: https://github.com/Innf107/llvm-ng
     name: llvm-ng
     pantry-tree:
-      sha256: c5f8d97e0ca7460abf346548cd124e0dc66355abd686db745d8c654fba277d6a
+      sha256: 7776064d376a487ef433a8f6a82a14afef738ca5cb077467c5cd35e9a8d657d4
       size: 1329
     version: 0.1.0.0
   original:
-    commit: fb530ed7a0a0877cfbd7655ce2c0679bffff8610
+    commit: a46071b57973ddbcca0675e6609b824709a733cc
     git: https://github.com/Innf107/llvm-ng
 - completed:
     hackage: llvm-ffi-21.0.0.2@sha256:d898d53846373b86a6e34fc2c72cb79cbbe4398bd38e127c69367a933eba6e57,8424

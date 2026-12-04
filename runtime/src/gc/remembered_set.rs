@@ -32,7 +32,7 @@ This has two very nice properties:
    to be disjoint.
 */
 
-// SAFETY: object must point to a valid heap object and must bit be null
+// SAFETY: object must point to a valid heap object and must not be null
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vega_add_to_remembered_set(
     thread_state: &mut ThreadState,

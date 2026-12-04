@@ -6,7 +6,7 @@ packages:
 extra-deps:
 - hashtables-1.4.2
 - git: https://github.com/Innf107/llvm-ng
-  commit: fb530ed7a0a0877cfbd7655ce2c0679bffff8610
+  commit: a46071b57973ddbcca0675e6609b824709a733cc
 - llvm-ffi-21.0.0.2@sha256:d898d53846373b86a6e34fc2c72cb79cbbe4398bd38e127c69367a933eba6e57,8424
 
 extra-lib-dirs:
