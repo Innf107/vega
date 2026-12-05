@@ -1252,6 +1252,7 @@ checkValidExternalType loc env type_ = do
             | Global globalName <- name, globalName == internalName "UInt16" -> pure representation
             | Global globalName <- name, globalName == internalName "Int8" -> pure representation
             | Global globalName <- name, globalName == internalName "UInt8" -> pure representation
+            | Global globalName <- name, globalName == internalName "Double" -> pure representation
         Tuple [] -> pure representation
         _ -> do
             typeError (InvalidExternalType{loc, type_})
