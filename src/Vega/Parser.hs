@@ -107,7 +107,7 @@ unqualifiedIdentifier :: Parser Text
 unqualifiedIdentifier = fmap fst unqualifiedIdentifierWithLoc
 
 identifierWithLoc :: Parser (ParsedName, Loc)
-identifierWithLoc = do
+identifierWithLoc = try do
     maybeModuleName <- optional $ try do
         (moduleName, startLoc) <- unqualifiedConstructorWithLoc
         _ <- single Lexer.Period
