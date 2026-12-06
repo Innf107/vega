@@ -71,13 +71,15 @@ import Vega.Syntax qualified as Vega
 import Vega.Util (Sign (..), forIndexed_, viaList, type (?))
 import Vega.Util qualified as Util
 import Witherable qualified
+import Data.Vector.Strict (Vector)
 
 data Config = MkConfig
     { heapIntegrityChecks :: Bool
     }
 
 data DeclarationState = MkDeclarationState
-    { registeredBlocks :: HashMap MIR.BlockDescriptor LLVM.BasicBlock
+    { registeredBlocks :: HashMap MIR.BlockDescriptor (LLVM.BasicBlock, Vector CompoundPhi)
+    -- OutstandingBlocks are blocks that have been registered but haven't been compiled yet
     , outstandingBlocks :: Seq MIR.BlockDescriptor
     , variableMappings :: HashMap MIR.Variable (Layout.CompoundValue, Layout)
     }
@@ -85,6 +87,8 @@ data DeclarationState = MkDeclarationState
 data FunctionEnv = MkFunctionEnv
     { sretVariable :: Maybe (LLVM.Value, Layout)
     }
+
+newtype CompoundPhi = MkCompoundPhi { declaration :: Layout.CompoundValue }
 
 threadStatePointer :: (?function :: LLVM.Value, ?functionEnv :: FunctionEnv) => LLVM.Value
 threadStatePointer = case ?functionEnv.sretVariable of
@@ -100,6 +104,7 @@ type Compile es =
     , ?function :: LLVM.Value
     , ?functionEnv :: FunctionEnv
     , ?allocaBuilder :: LLVMBuilder.Builder
+    , ?mirBlocks :: HashMap MIR.BlockDescriptor MIR.Block
     , State DeclarationState :> es
     , Trace :> es
     )
@@ -210,7 +215,7 @@ forwardDeclareDeclaration ::
     MIR.Declaration -> Eff es ()
 forwardDeclareDeclaration = \case
     MIR.DefineFunction{name, parameters, returnRepresentation} -> do
-        parameterLayouts <- for parameters \(_, representation) -> Layout.representationLayout representation
+        parameterLayouts <- viaList <$> for parameters \(_, representation) -> Layout.representationLayout representation
         returnLayout <- Layout.representationLayout returnRepresentation
 
         (functionTypeWithAttributes, _sret) <- functionLLVMType parameterLayouts returnLayout
@@ -261,7 +266,7 @@ forwardDeclareDeclaration = \case
         -- And then we define the vega wrapper that converts arguments as necessary
         parameterLayouts <- for parameterRepresentations Layout.representationLayout
         returnLayout <- Layout.representationLayout returnRepresentation
-        (internalFunctionType, _sret) <- functionLLVMType parameterLayouts returnLayout
+        (internalFunctionType, _sret) <- functionLLVMType (viaList parameterLayouts) returnLayout
 
         wrapperFunction <- addFunctionWithAttributes ?module_ (renderLLVMName name) internalFunctionType
         LLVM.setFunctionCallConv wrapperFunction vegaCallingConvention
@@ -314,8 +319,10 @@ compileDeclaration = \case
         , init
         , blocks
         } -> do
-            parametersWithLayouts <- for parameters \(parameter, representation) -> (parameter,) <$> Layout.representationLayout representation
-            let parameterLayouts = fmap snd parametersWithLayouts
+            let ?mirBlocks = blocks
+
+            parametersWithLayouts <- viaList <$> for parameters \(parameter, representation) -> (parameter,) <$> Layout.representationLayout representation
+            let parameterLayouts = viaList $ fmap snd parametersWithLayouts
             returnLayout <- Layout.representationLayout returnRepresentation
             -- TODO: that's a bit of an inefficient way of getting the sret parameter...
             (_functionType, sretParameter) <- functionLLVMType parameterLayouts returnLayout
@@ -381,7 +388,8 @@ compileDeclaration = \case
             -- add an empty dummy block that just jumps to the first real block. LLVM should be able
             -- to optimize this out if it is not necessary.
 
-            initialMIRBlock <- registerNewBlock init
+            (initialMIRBlock, initialPhis) <- getOrRegisterBlock init
+            assert (Vector.null initialPhis)
 
             LLVMBuilder.positionBuilderAtEnd builder initialBlock
             branchInstruction <- LLVMBuilder.buildBr builder initialMIRBlock
@@ -409,46 +417,27 @@ compileRegisteredBlock builder descriptor block = do
     MkDeclarationState{registeredBlocks} <- get
     let llvmBlock = case HashMap.lookup descriptor registeredBlocks of
             Nothing -> panic $ "compileRegisteredBlock: Trying to compile unregistered MIR block " <> pretty descriptor
-            Just llvmBlock -> llvmBlock
+            Just (llvmBlock, _) -> llvmBlock
     LLVMBuilder.positionBuilderAtEnd builder llvmBlock
-    phis <- readIORef block.phis
-    compilePhis builder phis
     for_ block.instructions (compileInstruction builder)
     compileTerminator builder block.terminator
 
-compilePhis :: (Compile es) => LLVMBuilder.Builder -> MIR.Phis -> Eff es ()
-compilePhis builder (MIR.MkPhis phis) = do
-    for_ (HashMap.toList phis) \(targetVar, (representation, incoming)) -> runSTE \s -> do
-        incomingValues <-
-            fromList @(Strict.Vector _) <$> for (HashMap.toList incoming) \(block, variable) -> do
-                (value, _) <- lookupVar variable
-                block <- lookupBlock block
+compileBlockArguments :: Compile es => LLVMBuilder.Builder -> Vector CompoundPhi -> Vector MIR.Variable -> Eff es ()
+compileBlockArguments builder phis arguments = do
+    sourceBlock <- LLVMBuilder.getInsertBlock builder
+    assert (length phis == length arguments)
+    for_ (Vector.zip phis arguments) \(compoundPhi, mirArgument) -> do
+        argument <- lookupVarValue mirArgument
+        assert (length (Layout.boxedValues argument) == length (Layout.boxedValues compoundPhi.declaration))
+        assert (length (Layout.decomposedScalarValues argument) == length (Layout.decomposedScalarValues compoundPhi.declaration))
+        assert (isJust (Layout.unboxedPointer argument) == isJust (Layout.unboxedPointer compoundPhi.declaration))
 
-                pure (value, block)
-        layout <- Layout.representationLayout representation
-
-        let varName = renderVariable targetVar
-        unboxedSegment <- case Size.inBytes (Layout.unboxedSize layout) of
-            0 -> pure Nothing
-            _ -> do
-                let incoming =
-                        incomingValues & fmap \(compound, block) -> case Layout.unboxedPointer compound of
-                            Nothing -> panic "Compound value without unboxed pointer has a layout with a non-empty unboxed segment"
-                            Just unboxedPointer -> (unboxedPointer, block)
-                Just <$> LLVMBuilder.buildPhi builder LLVM.pointerType incoming (varName <> ".unboxed")
-        valueBuilder <- Layout.newBuilderWithUnboxedPointer @s layout unboxedSegment
-
-        for_ @[] [0 .. Layout.boxedCount layout - 1] \boxedIndex -> do
-            let incoming = fmap (\(compound, block) -> (Layout.boxedValues compound Vector.! boxedIndex, block)) incomingValues
-            boxedValue <- LLVMBuilder.buildPhi builder Layout.boxedPointerType incoming (varName <> ".boxed")
-            Layout.fillBoxed valueBuilder boxedIndex boxedValue
-        forIndexed_ (Layout.decomposedScalars layout) \type_ scalarIndex -> do
-            let incoming = fmap (\(compound, block) -> (Layout.decomposedScalarValues compound Vector.! scalarIndex, block)) incomingValues
-            scalarValue <- LLVMBuilder.buildPhi builder type_ incoming (varName <> ".scalar")
-            Layout.fillDecomposed valueBuilder scalarIndex scalarValue
-
-        targetCompoundValue <- Layout.buildValue valueBuilder
-        insertVarMapping targetVar targetCompoundValue layout
+        for_ (Vector.zip (Layout.boxedValues compoundPhi.declaration) (Layout.boxedValues argument)) \(phi, argument) -> do
+            LLVM.Phi.addIncoming phi [(argument, sourceBlock)]
+        for_ (Vector.zip (Layout.decomposedScalarValues compoundPhi.declaration) (Layout.decomposedScalarValues argument)) \(phi, argument) -> do
+            LLVM.Phi.addIncoming phi [(argument, sourceBlock)]
+        for_ (zip (toList (Layout.unboxedPointer compoundPhi.declaration)) (toList (Layout.unboxedPointer argument))) \(phi, argument) -> do
+            LLVM.Phi.addIncoming phi [(argument, sourceBlock)]
 
 compileInstruction :: (Compile es) => LLVMBuilder.Builder -> MIR.Instruction -> Eff es ()
 compileInstruction builder = \case
@@ -659,12 +648,16 @@ compileTerminator builder = \case
         let scrutineeType = LLVM.typeOf scrutineeValue
 
         cases <-
-            viaList <$> for alternatives \(int, target) -> do
-                targetLLVMBlock <- registerNewBlock target
+            viaList <$> for alternatives \(int, target, arguments) -> do
+                (targetLLVMBlock, phis) <- getOrRegisterBlock target
+                compileBlockArguments builder phis arguments
                 pure (LLVM.constInt scrutineeType (fromIntegral int) False, targetLLVMBlock)
 
         defaultBlock <- case default_ of
-            Just block -> registerNewBlock block
+            Just (mirBlock, arguments) -> do
+                (llvmBlock, phis) <- getOrRegisterBlock mirBlock
+                compileBlockArguments builder phis arguments
+                pure llvmBlock
             Nothing -> newUnreachableBlock
 
         _ <- LLVMBuilder.buildSwitch builder scrutineeValue cases defaultBlock
@@ -688,8 +681,9 @@ compileTerminator builder = \case
             (functionType, _) <- functionLLVMType argumentLayouts returnLayout
 
             compileTailCall builder returnLayout functionType function argumentCompounds
-    MIR.Jump targetBlock -> do
-        targetLLVMBlock <- registerNewBlock targetBlock
+    MIR.Jump targetBlock arguments -> do
+        (targetLLVMBlock, phis) <- getOrRegisterBlock targetBlock
+        compileBlockArguments builder phis (viaList arguments)
         _ <- LLVMBuilder.buildBr builder targetLLVMBlock
         pure ()
     MIR.Unreachable -> do
@@ -1438,20 +1432,32 @@ buildGEPOffset builder pointer offset name = case offset of
     0 -> pure pointer
     _ -> LLVMBuilder.buildInBoundsGetElementPtr builder LLVM.int8Type pointer [LLVM.constInt LLVM.int64Type (fromIntegral offset) False] name
 
-registerNewBlock :: (Compile es) => MIR.BlockDescriptor -> Eff es LLVM.BasicBlock
-registerNewBlock descriptor = do
+getOrRegisterBlock :: (Compile es) => MIR.BlockDescriptor -> Eff es (LLVM.BasicBlock, Vector CompoundPhi)
+getOrRegisterBlock descriptor = do
     state <- get @DeclarationState
     case HashMap.lookup descriptor state.registeredBlocks of
-        Just block -> pure block
+        Just (block, phis) -> pure (block, phis)
         Nothing -> do
             llvmBlock <- LLVM.appendBasicBlock ?function ""
-            put
-                ( state
-                    { registeredBlocks = HashMap.insert descriptor llvmBlock state.registeredBlocks
+            let parameters = case HashMap.lookup descriptor ?mirBlocks of
+                    Nothing -> panic $ "Trying to register MIR block that was not registered in the current MIR function: " <> pretty descriptor
+                    Just mirBlock -> mirBlock.parameters
+
+            builder <- LLVMBuilder.createBuilder
+            LLVMBuilder.positionBuilderAtEnd builder llvmBlock
+            phis <- for parameters \(mirVariable, mirRepresentation) -> do
+                layout <- Layout.representationLayout mirRepresentation
+                compoundPhi <- Layout.buildCompoundPhi builder layout (renderVariable mirVariable)
+                insertVarMapping mirVariable compoundPhi layout
+                trace Debug . pretty =<< lookupVarValue mirVariable
+                pure (MkCompoundPhi compoundPhi)
+            modify
+                ( \state -> state
+                    { registeredBlocks = HashMap.insert descriptor (llvmBlock, phis) state.registeredBlocks
                     , outstandingBlocks = state.outstandingBlocks :|> descriptor
                     }
                 )
-            pure llvmBlock
+            pure (llvmBlock, phis)
 
 -- TODO: we might want to be able to swap this out to panic in debug builds instead of using unreachable
 newUnreachableBlock :: (Compile es) => Eff es LLVM.BasicBlock
@@ -1491,13 +1497,6 @@ lookupVarValue :: (HasCallStack, Compile es) => MIR.Variable -> Eff es CompoundV
 lookupVarValue variable = do
     (value, _) <- lookupVar variable
     pure value
-
-lookupBlock :: (HasCallStack, Compile es) => MIR.BlockDescriptor -> Eff es LLVM.BasicBlock
-lookupBlock block = do
-    MkDeclarationState{registeredBlocks} <- get
-    case HashMap.lookup block registeredBlocks of
-        Nothing -> panic $ "Trying to look up LLVM block of unregistered MIR block " <> pretty block
-        Just value -> pure value
 
 renderVariable :: MIR.Variable -> Text
 renderVariable (MIR.MkVariable name index) = name <> "_" <> show index

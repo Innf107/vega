@@ -1,0 +1,18 @@
+-- type: print(5)
+import internal:Internal (debugInt)
+
+blah : Int -> Int
+blah(x) = {
+    let result = match x {
+        1 -> 6
+        2 -> 3
+        3 -> 42
+        _ -> 0
+    }
+    result - 1
+}
+
+main : () -> ()
+main() = {
+    debugInt(blah(1))
+}

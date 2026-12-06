@@ -2,7 +2,6 @@ module Vega.Compilation.MIR.Syntax (
     Program (..),
     Declaration (..),
     BlockDescriptor (..),
-    Phis (..),
     Block (..),
     Variable (..),
     variableName,
@@ -21,6 +20,7 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.Sequence (Seq (..))
 import Data.Sequence qualified as Seq
 import Data.Unique (Unique, hashUnique)
+import Data.Vector.Strict (Vector)
 import GHC.Generics (Generically (..))
 import Relude hiding (Identity)
 import System.IO.Unsafe (unsafePerformIO)
@@ -28,6 +28,7 @@ import Vega.Compilation.Core.Syntax (CoreName, LocalCoreName, Representation (..
 import Vega.Panic (panic)
 import Vega.Pretty (Ann, Doc, Pretty, align, intercalateDoc, keyword, literal, localIdentText, lparen, number, pretty, rparen, (<+>))
 import Vega.Syntax qualified as Vega
+import Vega.Util (viaList)
 
 data Program = MkProgram
     { declarations :: HashMap Vega.GlobalName Declaration
@@ -37,7 +38,7 @@ data Program = MkProgram
 data Declaration
     = DefineFunction
         { name :: Vega.GlobalName
-        , parameters :: Seq (Variable, Representation)
+        , parameters :: Vector (Variable, Representation)
         , returnRepresentation :: Representation
         , init :: BlockDescriptor
         , blocks :: HashMap BlockDescriptor Block
@@ -45,7 +46,7 @@ data Declaration
     | DefineExternalFunction
         { name :: Vega.GlobalName
         , externalName :: Text
-        , parameterRepresentations :: Seq Representation
+        , parameterRepresentations :: Vector Representation
         , returnRepresentation :: Representation
         }
     deriving (Generic)
@@ -54,10 +55,8 @@ newtype BlockDescriptor = MkBlockDescriptor Unique
     deriving stock (Generic)
     deriving newtype (Eq, Hashable)
 
-newtype Phis = MkPhis (HashMap Variable (Representation, HashMap BlockDescriptor Variable))
-
 data Block = MkBlock
-    { phis :: IORef Phis
+    { parameters :: Vector (Variable, Representation)
     , instructions :: Seq Instruction
     , terminator :: Terminator
     }
@@ -131,8 +130,12 @@ data ArithmeticExpr
 data Terminator
     = Return Variable
     | Unreachable
-    | Jump BlockDescriptor
-    | SwitchInt {var :: Variable, cases :: Seq (Int, BlockDescriptor), default_ :: Maybe BlockDescriptor}
+    | Jump {block :: BlockDescriptor, arguments :: Seq Variable}
+    | SwitchInt
+        { var :: Variable
+        , cases :: Vector (Int, BlockDescriptor, Vector Variable)
+        , default_ :: Maybe (BlockDescriptor, Vector Variable)
+        }
     | TailCallDirect
         { functionName :: Vega.GlobalName
         , representationArguments :: Seq Representation
@@ -146,8 +149,10 @@ successors :: Terminator -> Seq BlockDescriptor
 successors = \case
     Return _ -> mempty
     Unreachable -> mempty
-    Jump block -> [block]
-    SwitchInt{cases, default_} -> (fmap snd cases) <> case default_ of Nothing -> []; Just block -> [block]
+    Jump block _ -> [block]
+    SwitchInt{cases, default_} ->
+        (viaList (fmap (\(_, block, _) -> block) cases))
+            <> case default_ of Nothing -> []; Just (block, _) -> [block]
     TailCallDirect{} -> mempty
     TailCallClosure{} -> mempty
 
@@ -201,31 +206,15 @@ instance Pretty Declaration where
                 <+> literal externalName
 
 prettyBlock :: BlockDescriptor -> Block -> Doc Ann
-prettyBlock descriptor MkBlock{phis, instructions, terminator} = do
-    -- These should really all be written after MIR generation and this is all only
-    -- for debugging anyway so this is fiiiine
-    let MkPhis phiMap = unsafePerformIO $ readIORef phis
-    let phiDoc = case HashMap.toList phiMap of
-            [] -> ""
-            phis ->
-                intercalateDoc
-                    "\n"
-                    ( map
-                        ( \(result, (representation, inputs)) ->
-                            pretty result <+> keyword ":" <+> pretty representation <+> keyword "=" <+> keyword "φ" <> lparen "(" <> align (intercalateDoc "\n" (fmap (\(block, var) -> pretty block <+> keyword "->" <+> pretty var) $ HashMap.toList inputs) <> rparen ")")
-                        )
-                        phis
-                    )
-                    <> "\n"
+prettyBlock descriptor MkBlock{parameters, instructions, terminator} = do
     align $
         pretty descriptor
+            <> typedArguments parameters
             <> keyword ":"
             <> "\n"
             <> "  "
             <> align
-                ( phiDoc
-                    <> intercalateDoc "\n" (fmap pretty instructions <> [pretty terminator])
-                )
+                (intercalateDoc "\n" (fmap pretty instructions <> [pretty terminator]))
 
 deriving via Generically PathSegment instance Pretty PathSegment
 
@@ -289,15 +278,15 @@ instance Pretty Terminator where
     pretty = \case
         Return value -> keyword "return" <+> pretty value
         Unreachable -> keyword "unreachable"
-        Jump block -> keyword "jump" <+> pretty block
+        Jump block blockArguments -> keyword "jump" <+> pretty block <> arguments blockArguments
         SwitchInt value targets default_ ->
             keyword "switchInt" <+> pretty value <+> lparen "["
                 <> "\n  "
-                <> align (intercalateDoc "\n" (fmap (\(value, target) -> number value <+> keyword "->" <+> pretty target) targets))
+                <> align (intercalateDoc "\n" (fmap (\(value, target, blockArguments) -> number value <+> keyword "->" <+> pretty target <> arguments blockArguments) targets))
                 <> "\n"
                 <> ( case default_ of
                         Nothing -> mempty
-                        Just defaultBlock -> "  " <> keyword "_" <+> keyword "->" <+> pretty defaultBlock <> "\n"
+                        Just (defaultBlock, blockArguments) -> "  " <> keyword "_" <+> keyword "->" <+> pretty defaultBlock <> arguments blockArguments <> "\n"
                    )
                 <> rparen "]"
         TailCallDirect functionName representationArguments callArguments returnRepresentation -> do

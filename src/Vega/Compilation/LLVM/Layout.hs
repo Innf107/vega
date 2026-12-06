@@ -44,6 +44,7 @@ module Vega.Compilation.LLVM.Layout (
     scalarCompoundValue,
     unitCompoundValue,
     compoundAsFunctionArguments,
+    buildCompoundPhi,
 
     -- ** Compund Value Builder
     CompoundValueBuilder,
@@ -417,6 +418,21 @@ instance Pretty CompoundValue where
       where
         prettyValues :: (Foldable f, Functor f) => f LLVM.Value -> Pretty.Doc Pretty.Ann
         prettyValues values = Pretty.intercalateDoc (Pretty.keyword ", ") (fmap (\llvmValue -> Pretty.literal (Relude.show llvmValue)) values)
+
+buildCompoundPhi :: (IOE :> es, ?context :: LLVM.Context) => LLVMBuilder.Builder -> Layout -> Text -> Eff es CompoundValue
+buildCompoundPhi builder layout name = runSTE \(type s) -> do
+    unboxedPointer <- case Size.inBits (unboxedSize layout) of
+        0 -> pure Nothing
+        _ -> Just <$> LLVMBuilder.buildPhi builder LLVM.pointerType [] (name <> ".unboxed")
+
+    valueBuilder <- newBuilderWithUnboxedPointer @s layout unboxedPointer
+    for_ @[] [0..boxedCount layout - 1] \index -> do
+        phi <- LLVMBuilder.buildPhi builder boxedPointerType [] (name <> ".boxed." <> Relude.show index)
+        fillBoxed valueBuilder index phi
+    forIndexed_ (decomposedScalars layout) \llvmType index -> do
+        phi <- LLVMBuilder.buildPhi builder llvmType [] (name <> ".decomposed." <> Relude.show index)
+        fillDecomposed valueBuilder index phi
+    buildValue valueBuilder
 
 boxedValues :: CompoundValue -> Vector LLVM.Value
 boxedValues compoundValue = compoundValue.boxed

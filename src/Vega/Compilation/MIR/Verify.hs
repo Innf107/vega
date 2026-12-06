@@ -20,9 +20,11 @@ import Vega.Panic (panic)
 import Vega.Pretty (Ann, Doc, keyword, number, pretty, (<+>))
 import Vega.Syntax (PrimitiveRep (..))
 import Vega.Syntax qualified as Vega
-import Vega.Util (smallestPowerOfTwoFitting)
+import Vega.Util (smallestPowerOfTwoFitting, viaList)
+import qualified Data.Vector.Strict as Vector
+import Data.Vector.Strict (Vector)
 
-type FunctionSignatures = HashMap Vega.GlobalName (Seq Representation, Representation)
+type FunctionSignatures = HashMap Vega.GlobalName (Vector Representation, Representation)
 
 data VerifyState = MkVerifyState
     { representations :: HashMap MIR.Variable Representation
@@ -35,6 +37,7 @@ type Verify es =
     , Reader FunctionSignatures :> es
     , State VerifyState :> es
     , Reader MIR.BlockDescriptor :> es
+    , ?blocks :: HashMap MIR.BlockDescriptor MIR.Block
     )
 
 {-# SCC verify #-}
@@ -51,6 +54,7 @@ verify program = do
 verifyDeclaration :: (Reader FunctionSignatures :> es, Output (Doc Ann) :> es, IOE :> es) => MIR.Declaration -> Eff es ()
 verifyDeclaration = \case
     MIR.DefineFunction{parameters, returnRepresentation, init, blocks} -> do
+        let ?blocks = blocks
         let state =
                 MkVerifyState
                     { representations = HashMap.fromList (toList parameters)
@@ -103,9 +107,8 @@ assertSameRep var1 var2 = do
 
 verifyBlock :: (Verify es) => MIR.Block -> Eff es ()
 verifyBlock block = do
-    MIR.MkPhis phis <- readIORef block.phis
-    for_ (HashMap.toList phis) \(var, (rep, _)) ->
-        insertVarRepresentation var rep
+    for_ block.parameters \(var, representation) ->
+        insertVarRepresentation var representation
 
     for_ block.instructions verifyInstruction
     verifyTerminator block.terminator
@@ -172,7 +175,7 @@ verifyInstruction = \case
                 functionSignatures <- ask @FunctionSignatures
                 case HashMap.lookup functionName functionSignatures of
                     Nothing -> panic $ "Missing signature for function" <+> pretty (Core.Global functionName)
-                    Just signature -> pure signature
+                    Just (parameters, result) -> pure (viaList parameters, result)
 
         when (length arguments /= length expectedArgumentRepresentations) do
             verificationError $
@@ -244,12 +247,23 @@ verifyValidPath var fullInputRep path expectedRep = go fullInputRep path
                 Nothing -> verificationError $ "Out-of-bounds sum constructor access" <+> number index <+> "for representation" <+> pretty representation <> "\n  In path access for " <> pretty var <> " accessing " <> MIR.prettyPath path <> " on " <> pretty fullInputRep
             _ -> verificationError $ "Trying to access non-sum representation " <> pretty representation <> " with a SumConstructorPath.\n  In path access for " <> pretty var <> " accessing " <> MIR.prettyPath path <> " on " <> pretty fullInputRep
 
-checkVarRepresentation :: (Verify es) => MIR.Variable -> Representation -> MIR.Variable -> Eff es ()
-checkVarRepresentation variable expectedRepresentation definitionVar = do
+checkBlockArguments :: (Verify es) => MIR.BlockDescriptor -> Seq MIR.Variable -> Eff es ()
+checkBlockArguments blockDescriptor arguments = case HashMap.lookup blockDescriptor ?blocks of
+    Nothing -> 
+        verificationError $ "Jump to non-existent block" <+> pretty blockDescriptor
+    Just block -> do
+        let representations = fmap snd block.parameters
+        when (length representations /= length arguments) do
+            verificationError $ "Wrong number of arguments in jump to block" <+> pretty blockDescriptor <> ".\n  Expected: " <> number (length representations) <> "\n    Actual: " <> number (length arguments)            
+        for_ (Vector.zip representations (viaList arguments)) \(representation, argument) -> do
+            checkVarRepresentationWithContext argument representation ("jump to " <> pretty blockDescriptor)
+
+checkVarRepresentationWithContext :: (Verify es) => MIR.Variable -> Representation -> Doc Ann -> Eff es ()
+checkVarRepresentationWithContext variable expectedRepresentation context = do
     actualRepresentation <- varRepresentation variable
     when (actualRepresentation /= expectedRepresentation) do
         verificationError
-            ( pretty definitionVar
+            ( context
                 <> ": Mismatched representation for "
                 <> pretty variable
                 <> ".\n    Expected: "
@@ -257,6 +271,11 @@ checkVarRepresentation variable expectedRepresentation definitionVar = do
                 <> "\n      Actual: "
                 <> pretty actualRepresentation
             )
+
+checkVarRepresentation :: (Verify es) => MIR.Variable -> Representation -> MIR.Variable -> Eff es ()
+checkVarRepresentation variable expectedRepresentation definitionVariable = do
+    checkVarRepresentationWithContext variable expectedRepresentation (pretty definitionVariable)
+
 
 insertVarRepresentation :: (Verify es) => MIR.Variable -> Representation -> Eff es ()
 insertVarRepresentation variable representation = do
@@ -279,7 +298,8 @@ verifyTerminator = \case
         MkVerifyState{returnRepresentation} <- get
         checkVarRepresentation var returnRepresentation var
     MIR.Unreachable -> pure ()
-    MIR.Jump block -> pure ()
+    MIR.Jump block arguments -> do
+        checkBlockArguments block arguments
     MIR.SwitchInt{var, cases = _} -> do
         repOf var >>= \case
             Nothing -> pure ()
@@ -299,9 +319,9 @@ verifyTerminator = \case
 verificationError :: (Output (Doc Ann) :> es) => Doc Ann -> Eff es ()
 verificationError message = output message
 
-computeFunctionSignatures :: MIR.Program -> HashMap Vega.GlobalName (Seq Representation, Representation)
+computeFunctionSignatures :: MIR.Program -> HashMap Vega.GlobalName (Vector Representation, Representation)
 computeFunctionSignatures program = do
     let toSignature = \case
             MIR.DefineFunction{name, parameters, returnRepresentation} -> Just (name, (fmap snd parameters, returnRepresentation))
             MIR.DefineExternalFunction{name, parameterRepresentations, returnRepresentation} -> Just (name, (parameterRepresentations, returnRepresentation))
-    fromList (mapMaybe toSignature (toList program.declarations))
+    HashMap.fromList (mapMaybe toSignature (toList program.declarations))

@@ -104,17 +104,10 @@ substituteMonomorphizedDeclaration instantiationName declaration arguments = do
 
 monomorphizeBlock :: (Monomorphize es) => MIR.Block -> Eff es MIR.Block
 monomorphizeBlock block = do
-    oldPhis <- readIORef block.phis
-    phis <- newIORef =<< monomorphizePhis oldPhis
+    let parameters = fmap (\(variable, representation) -> (variable, substituteRepresentation representation)) block.parameters
     instructions <- for block.instructions monomorphizeInstruction
     terminator <- monomorphizeTerminator block.terminator
-    pure MIR.MkBlock{phis, instructions, terminator}
-
-monomorphizePhis :: (Monomorphize es) => MIR.Phis -> Eff es MIR.Phis
-monomorphizePhis (MIR.MkPhis phiMap) = do
-    phiMap <- for phiMap \(representation, sourceVariables) ->
-        pure (substituteRepresentation representation, sourceVariables)
-    pure (MIR.MkPhis phiMap)
+    pure MIR.MkBlock{parameters, instructions, terminator}
 
 monomorphizeInstruction :: (Monomorphize es) => MIR.Instruction -> Eff es MIR.Instruction
 monomorphizeInstruction instruction = case instruction of
@@ -195,7 +188,7 @@ monomorphizeTerminator :: (Monomorphize es) => MIR.Terminator -> Eff es MIR.Term
 monomorphizeTerminator terminator = case terminator of
     MIR.Return _
     MIR.Unreachable
-    MIR.Jump _
+    MIR.Jump _ _
     MIR.SwitchInt _ _ _ -> pure terminator
     MIR.TailCallClosure{closure, arguments, returnRepresentation} -> do
         pure (MIR.TailCallClosure{closure, arguments, returnRepresentation = substituteRepresentation returnRepresentation})

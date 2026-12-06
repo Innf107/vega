@@ -43,6 +43,8 @@ import GHC.TypeLits (KnownSymbol, symbolVal)
 import Relude hiding (toList)
 import System.OsPath (OsPath)
 import System.OsPath qualified as OsPath
+import qualified Data.Vector.Strict as Strict
+import qualified Data.Vector.Unboxed as Unboxed
 
 {- | Check if any two elements in two @Seq@s zipped together pairwise satisfy some predicate.
 
@@ -96,6 +98,10 @@ forAccumLM initial traversable f = mapAccumLM f initial traversable
 constructorNames :: forall a. (ConstructorNamesG (Rep a)) => Seq Text
 constructorNames = constructorNamesG @(Rep a)
 
+{-# SPECIALIZE viaList :: Seq a -> Strict.Vector a #-}
+{-# SPECIALIZE viaList :: Strict.Vector a -> Seq a #-}
+{-# SPECIALIZE viaList :: Unboxed.Unbox a => Unboxed.Vector a -> Seq a #-}
+{-# SPECIALIZE viaList :: Unboxed.Unbox a => Seq a -> Unboxed.Vector a  #-}
 viaList :: forall list1 list2. (IsList list1, IsList list2, Item list1 ~ Item list2) => list1 -> list2
 viaList = fromList . toList
 

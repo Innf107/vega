@@ -22,19 +22,19 @@ import Data.Vector.Strict (Vector)
 import Vega.Builtins qualified as Builtins
 import Vega.Compilation.Core.Syntax (CoreName, LocalCoreName, Representation)
 import Vega.Compilation.Core.Syntax qualified as Core
-import Vega.Compilation.MIR.Syntax (Phis (..), Terminator (..))
+import Vega.Compilation.MIR.Syntax (Terminator (..))
 import Vega.Compilation.MIR.Syntax qualified as MIR
 import Vega.Debruijn qualified as DeBruijn
 import Vega.Effect.GraphPersistence
 import Vega.Effect.GraphPersistence qualified as GraphPersistence
 import Vega.Effect.Trace (Category (..), Trace, trace)
 import Vega.Effect.Unique.Static.Local (NewUnique, newUnique)
-import Vega.Panic (panic, assert)
+import Vega.Panic (assert, panic)
 import Vega.Pretty (pretty)
 import Vega.Pretty qualified as Pretty
 import Vega.Seq.NonEmpty qualified as NonEmpty
 import Vega.Syntax qualified as Vega
-import Vega.Util (forFoldLM, forIndexed, forIndexed_, indexed, mapAccumLM)
+import Vega.Util (forFoldLM, forIndexed, forIndexed_, indexed, mapAccumLM, viaList)
 import Vega.Util qualified as Util
 
 type Compile es =
@@ -58,8 +58,6 @@ data CurrentDeclarationState = MkDeclarationState
 
 data JoinPointInfo = MkJoinPointInfo
     { block :: MIR.BlockDescriptor
-    , phis :: IORef Phis
-    , parameters :: Vector (MIR.Variable, Representation)
     }
 
 getLocal :: (HasCallStack, Compile es) => LocalCoreName -> Eff es (MIR.Variable, Representation)
@@ -94,7 +92,7 @@ compileDeclaration = \case
         let ?currentRepresentationParameters = representationParameters
         compileFunction name parameters returnRepresentation statements result []
     Core.DefineExternalFunction{name, externalName, parameterRepresentations, returnRepresentation} -> do
-        pure [MIR.DefineExternalFunction{name, externalName, parameterRepresentations, returnRepresentation}]
+        pure [MIR.DefineExternalFunction{name, externalName, parameterRepresentations = viaList parameterRepresentations, returnRepresentation}]
 
 data ClosureEntry
     = ClosedVariableEntry
@@ -127,12 +125,12 @@ compileFunction ::
 compileFunction functionName parameters returnRepresentation statements returnExpr closureEntries = do
     let ?currentDeclarationName = functionName
     ((initDescriptor, mirParameters), finalDeclarationState) <- runState initialDeclarationState $ do
-        mirParameters <- for parameters \(parameterName, representation) -> do
+        mirParameters <- for (viaList parameters) \(parameterName, representation) -> do
             var <- newVarFromName parameterName
             registerVariable parameterName var representation
             pure (var, representation)
 
-        initialBlock <- newBlock
+        initialBlock <- newBlock []
         block <- compileClosureAccesses initialBlock closureEntries
         compileBody block statements returnExpr
         pure (initialBlock.descriptor, mirParameters)
@@ -224,15 +222,13 @@ compileBodyWith onReturn block statements returnExpr = case statements of
         block <- compileLet block var representation expr
         compileBodyWith onReturn block rest returnExpr
     Core.LetJoin name parameters joinPointStatements joinPointReturnExpr :<| rest -> do
-        joinPointBlock <- newBlock
+        parameters <- viaList <$> for parameters \(coreName, representation) -> do
+            mirVariable <- newVarFromName coreName
+            registerVariable coreName mirVariable representation
+            pure (mirVariable, representation)
+        joinPointBlock <- newBlock parameters
 
-        parameters <-
-            Vector.fromList <$> for (toList parameters) \(name, representation) -> do
-                mirVariable <- newVarFromName name
-                registerVariable name mirVariable representation
-                pure (mirVariable, representation)
-
-        addJoinPoint name joinPointBlock.descriptor joinPointBlock.phis parameters
+        addJoinPoint name joinPointBlock.descriptor
 
         compileBody joinPointBlock joinPointStatements joinPointReturnExpr
 
@@ -251,7 +247,7 @@ compileLet block local representation = \case
     Core.Unreachable -> do
         finish block MIR.Unreachable
         -- TODO: this is kind of silly. Ideally we would stop execution after this but that's not how compileLet currently works
-        dummyNextBlock <- newBlock
+        dummyNextBlock <- newBlock []
         pure dummyNextBlock
     Core.Application functionName representationArguments arguments returnRepresentation -> case functionName of
         Core.Local localName -> do
@@ -301,14 +297,12 @@ compileLet block local representation = \case
     Core.ConstructorCase{scrutinee, scrutineeRepresentation, cases, default_} -> do
         (block, scrutinee) <- compileValue block scrutinee
 
-        continuationBlock <- newBlock
-        let continuationDescriptor = continuationBlock.descriptor
+        continuationBlock <- newBlock [(local, representation)]
 
         cases <- for (HashMap.toList cases) \(index, (parameters, bodyStatements, bodyExpr)) -> do
-            targetBlockBuilder <- newBlock
-            let targetBlockDescriptor = targetBlockBuilder.descriptor
-            targetBlockBuilder <- execState targetBlockBuilder $ forIndexed_ parameters \name productIndex -> do
-                targetBlockBuilder <- get
+            targetBlock <- newBlock []
+            targetBlock <- execState targetBlock $ forIndexed_ parameters \name productIndex -> do
+                targetBlock <- get
                 parameterVariable <- newVarFromName name
 
                 let path = case parameters of
@@ -319,7 +313,7 @@ compileLet block local representation = \case
                 registerVariable name parameterVariable fieldRepresentation
                 targetBlockBuilder <-
                     addInstruction
-                        targetBlockBuilder
+                        targetBlock
                         ( MIR.AccessField
                             { var = parameterVariable
                             , path
@@ -330,36 +324,76 @@ compileLet block local representation = \case
                 put targetBlockBuilder
 
             joinVar <- newVar "join"
-            targetBlockBuilder <- compileBodyWith (\block expr -> compileLet block joinVar representation expr) targetBlockBuilder bodyStatements bodyExpr
+            targetBlock <-
+                compileBodyWith
+                    (\block expr -> compileLet block joinVar representation expr)
+                    targetBlock
+                    bodyStatements
+                    bodyExpr
 
-            finish targetBlockBuilder (MIR.Jump continuationDescriptor)
+            finish targetBlock (MIR.Jump continuationBlock.descriptor [joinVar])
 
-            pure (index, targetBlockDescriptor, joinVar)
+            pure (index, targetBlock.descriptor)
 
         default_ <- case default_ of
             Nothing -> pure Nothing
             Just (statements, expr) -> do
-                targetBlockBuilder <- newBlock
-                let targetBlockDescriptor = targetBlockBuilder.descriptor
+                targetBlock <- newBlock []
                 joinVar <- newVar "join"
-                targetBlockBuilder <- compileBodyWith (\block expr -> compileLet block joinVar representation expr) targetBlockBuilder statements expr
+                targetBlockBuilder <-
+                    compileBodyWith
+                        (\block expr -> compileLet block joinVar representation expr)
+                        targetBlock
+                        statements
+                        expr
 
-                finish targetBlockBuilder (MIR.Jump continuationDescriptor)
-                pure $ Just (targetBlockDescriptor, joinVar)
+                finish targetBlockBuilder (MIR.Jump{block = continuationBlock.descriptor, arguments = [joinVar]})
+                pure $ Just (targetBlock.descriptor, [])
 
         tagVar <- newVar "tag"
         block <- addInstruction block (MIR.LoadSumTag{var = tagVar, sum = scrutinee})
         finish
             block
             ( MIR.SwitchInt
-                tagVar
-                (fromList (fmap (\(index, block, _) -> (index, block)) cases))
-                (fmap fst default_)
+                { var = tagVar
+                , cases = (fromList (fmap (\(index, block) -> (index, block, [])) cases))
+                , default_ = default_
+                }
             )
+        pure continuationBlock
+    Core.IntCase{scrutinee, intCases, default_} -> do
+        (block, scrutinee) <- compileValue block scrutinee
+        continuationBlock <- newBlock [(local, representation)]
 
-        let phis = MkPhis [(local, (representation, fromList (fmap (\(_index, block, joinVar) -> (block, joinVar)) cases)))]
-        addPhis phis continuationBlock
-    Core.IntCase{} -> undefined
+        cases <- fromList <$> for (HashMap.toList intCases) \(int, (bodyStatements, body)) -> do
+            targetBlock <- newBlock []
+
+            joinVar <- newVar "join"
+            targetBlock <-
+                compileBodyWith
+                    (\block expr -> compileLet block joinVar representation expr)
+                    targetBlock
+                    bodyStatements
+                    body
+            finish targetBlock (MIR.Jump{block = continuationBlock.descriptor, arguments = [joinVar]})
+            pure (int, targetBlock.descriptor, [])
+        default_ <- for @Maybe default_ \(bodyStatements, body) -> do
+            targetBlock <- newBlock []
+            joinVar <- newVar "join"
+            targetBlock <-
+                compileBodyWith
+                    (\block expr -> compileLet block joinVar representation expr)
+                    targetBlock
+                    bodyStatements
+                    body
+            finish targetBlock (MIR.Jump{block = continuationBlock.descriptor, arguments = [joinVar]})
+            pure (targetBlock.descriptor, [])
+        finish block (MIR.SwitchInt {
+            var = scrutinee,
+            cases,
+            default_
+        })
+        pure continuationBlock
 
 compileReturn :: (Compile es) => BlockBuilder -> Core.Expr -> Eff es ()
 compileReturn block expr = do
@@ -398,18 +432,9 @@ compileReturn block expr = do
         Core.JumpJoin joinPointName arguments -> do
             (block, arguments) <- compileValues block arguments
 
-            joinPoint <- joinPointFor joinPointName
+            MkJoinPointInfo{ block=joinPointBlock } <- joinPointFor joinPointName
 
-            let newPhis =
-                    MkPhis $
-                        HashMap.fromList $
-                            indexed (toList arguments) & fmap \(index, argument) -> do
-                                let (target, representation) = joinPoint.parameters Vector.! index
-                                (target, (representation, [(block.descriptor, argument)]))
-
-            modifyIORef' joinPoint.phis (`mergePhis` newPhis)
-
-            finish block (MIR.Jump joinPoint.block)
+            finish block (MIR.Jump joinPointBlock arguments)
         Core.ProductAccess{resultRepresentation} -> deferToReturn resultRepresentation
         Core.Box{} -> deferToReturn (Core.PrimitiveRep Vega.BoxedRep)
         Core.Unbox{innerRepresentation} -> deferToReturn innerRepresentation
@@ -419,7 +444,7 @@ compileReturn block expr = do
             block <- addInstruction block (MIR.LoadSumTag tag scrutinee)
 
             targetBlocks <- for (HashMap.toList cases) \(index, (parameters, bodyStatements, bodyExpr)) -> do
-                targetBlockBuilder <- newBlock
+                targetBlockBuilder <- newBlock []
                 let targetBlockDescriptor = targetBlockBuilder.descriptor
 
                 targetBlockBuilder <- execState targetBlockBuilder $ forIndexed_ parameters \name productIndex -> do
@@ -446,27 +471,27 @@ compileReturn block expr = do
 
                 compileBody targetBlockBuilder bodyStatements bodyExpr
 
-                pure (index, targetBlockDescriptor)
+                pure (index, targetBlockDescriptor, [])
 
             defaultBlock <- for default_ \(defaultStatements, defaultExpr) -> do
-                defaultBlockBuilder <- newBlock
+                defaultBlockBuilder <- newBlock []
                 let defaultBlockDescriptor = defaultBlockBuilder.descriptor
                 compileBody defaultBlockBuilder defaultStatements defaultExpr
-                pure defaultBlockDescriptor
+                pure (defaultBlockDescriptor, [])
 
             finish block (MIR.SwitchInt{var = tag, cases = fromList targetBlocks, default_ = defaultBlock})
         Core.IntCase{scrutinee, intCases, default_} -> do
             (block, scrutinee) <- compileValue block scrutinee
             targets <- for (HashMap.toList intCases) \(int, (statements, expr)) -> do
-                targetBlockBuilder <- newBlock
+                targetBlockBuilder <- newBlock []
                 let targetBlockDescriptor = targetBlockBuilder.descriptor
                 compileBody targetBlockBuilder statements expr
-                pure (int, targetBlockDescriptor)
+                pure (int, targetBlockDescriptor, [])
             defaultBlock <- for default_ \(defaultStatements, defaultExpr) -> do
-                defaultBlockBuilder <- newBlock
+                defaultBlockBuilder <- newBlock []
                 let defaultBlockDescriptor = defaultBlockBuilder.descriptor
                 compileBody defaultBlockBuilder defaultStatements defaultExpr
-                pure defaultBlockDescriptor
+                pure (defaultBlockDescriptor, [])
             finish block (MIR.SwitchInt{var = scrutinee, cases = fromList targets, default_ = defaultBlock})
         Core.Lambda parameters statements returnExpr returnRepresentation -> do
             closure <- newVar "closure"
@@ -798,13 +823,11 @@ freeLocalVariables initialBound statements expr = runST do
     goBody initialBound statements expr
     readSTRef found
 
-addJoinPoint :: (Compile es) => LocalCoreName -> MIR.BlockDescriptor -> IORef Phis -> Vector (MIR.Variable, Representation) -> Eff es ()
-addJoinPoint name blockDescriptor phis parameters = do
+addJoinPoint :: (Compile es) => LocalCoreName -> MIR.BlockDescriptor -> Eff es ()
+addJoinPoint name blockDescriptor = do
     let info =
             MkJoinPointInfo
                 { block = blockDescriptor
-                , parameters
-                , phis
                 }
     modify (\state -> state{joinPoints = HashMap.insert name info state.joinPoints})
 
@@ -830,29 +853,13 @@ newVarFromName = \case
 data BlockBuilder = MkBlockBuilder
     { descriptor :: MIR.BlockDescriptor
     , instructions :: Seq MIR.Instruction
-    , phis :: IORef MIR.Phis
+    , parameters :: Vector (MIR.Variable, Representation)
     }
 
-newBlock :: (Compile es) => Eff es BlockBuilder
-newBlock = do
+newBlock :: (Compile es) => Vector (MIR.Variable, Representation) -> Eff es BlockBuilder
+newBlock parameters = do
     descriptor <- MIR.MkBlockDescriptor <$> newUnique
-    phis <- newIORef (MkPhis mempty)
-    pure MkBlockBuilder{descriptor, instructions = [], phis}
-
-addPhis :: (Compile es) => MIR.Phis -> BlockBuilder -> Eff es BlockBuilder
-addPhis phis block = do
-    modifyIORef block.phis (`mergePhis` phis)
-    pure block
-
-mergePhis :: MIR.Phis -> MIR.Phis -> MIR.Phis
-mergePhis (MkPhis left) (MkPhis right) = do
-    let combineVars var blockDescriptor value1 value2
-            | value1 == value2 = value1
-            | otherwise = panic $ "Conflicting phi definitons for " <> pretty var <> " from " <> pretty blockDescriptor <> ". " <> pretty value1 <> " vs " <> pretty value2
-    let combineBlocks var (rep1, map1) (rep2, map2) = Assert.assert (rep1 == rep2) do
-            let map = HashMap.unionWithKey (combineVars var) map1 map2
-            (rep1, map)
-    MkPhis $ HashMap.unionWithKey combineBlocks left right
+    pure MkBlockBuilder{descriptor, instructions = [], parameters}
 
 productRep :: Seq Representation -> Representation
 productRep [representation] = representation
@@ -868,6 +875,6 @@ addInstruction :: (Applicative f) => BlockBuilder -> MIR.Instruction -> f BlockB
 addInstruction builder newInstruction = pure $ builder{instructions = builder.instructions <> [newInstruction]}
 
 finish :: (Compile es) => BlockBuilder -> MIR.Terminator -> Eff es ()
-finish (MkBlockBuilder{descriptor, instructions, phis}) terminator = do
-    let finishedBlock = MIR.MkBlock{instructions, terminator, phis}
+finish (MkBlockBuilder{descriptor, instructions, parameters}) terminator = do
+    let finishedBlock = MIR.MkBlock{instructions, terminator, parameters}
     modify (\state -> state{blocks = HashMap.insert descriptor finishedBlock state.blocks})
