@@ -15,6 +15,7 @@ import internal:Internal
     , unsafeUninitializedMutableArray
     , debugInt
     )
+import internal:Internal
 import std:List (List, Cons, Nil)
 import std:List
 import std:Int
@@ -238,6 +239,17 @@ fromSliceUnsafe({array, offset, length}) = {
         targetArray = newArray,
         targetOffset = 0,
         length = length
+    })
+    unsafeFreezeArray(newArray)
+}
+
+external memcpy : (Pointer(UInt8), Pointer(UInt8), UInt) -> Pointer(UInt8)
+
+unsafeCopyFromBytePointer : forall a. (Pointer(UInt8), Int) -> Array(UInt8)
+unsafeCopyFromBytePointer(pointer, length) = {
+    let newArray = unsafeUninitializedMutableArray(length)
+    unsafeWithPointerAtOffsetMutable(newArray, 0, \arrayPointer -> {
+        let _ = memcpy(arrayPointer, pointer, Internal.intToUInt(length))
     })
     unsafeFreezeArray(newArray)
 }

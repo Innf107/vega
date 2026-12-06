@@ -96,7 +96,17 @@ append(string1, string2) = {
     String({ content = unsafeFreezeArray(combinedArray), offset = 0, length = length1 + length2 })
 }
 
-unsafeWithCString : forall a. (String, (Pointer(UInt8) -> a)) -> a
+-- Return a pointer to the contents of the string.
+-- This slice is *not* zero terminated
+-- O(1)
+unsafeWithContentPointer : forall r. (String, (Pointer(UInt8) -> r)) -> r
+unsafeWithContentPointer(string, cont) = {
+    let String({content, offset, length}) = string
+    Array.unsafeWithPointerAtOffset(content, offset, cont)
+}
+
+-- O(n)
+unsafeWithCString : forall r. (String, (Pointer(UInt8) -> r)) -> r
 unsafeWithCString(string, cont) = {
     let String({content, offset, length}) = string
     let arrayWithTrailingNull = replicateMutableArray(length + 1, 0u8)
