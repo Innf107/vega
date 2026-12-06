@@ -29,15 +29,18 @@ impl<T, const ALIGNMENT: usize> TaggedPointer<T, ALIGNMENT> {
         Self { pointer }
     }
 
+    #[inline]
     pub fn pointer(self) -> *const T {
         self.pointer
             .map_addr(|address| address & !((1 << ALIGNMENT.ilog2()) - 1))
     }
+    #[inline]
     pub fn get_tag<const INDEX: u8>(self) -> bool {
         debug_assert!((1 << INDEX) < ALIGNMENT);
 
         self.pointer.addr() & (1 << INDEX) != 0
     }
+    #[inline]
     pub fn set_tag<const INDEX: u8>(self, value: bool) -> Self {
         let result = TaggedPointer {
             pointer: self.pointer.map_addr(|address| {
@@ -55,6 +58,7 @@ impl<T, const ALIGNMENT: usize> TaggedPointer<T, ALIGNMENT> {
     // Returns true on success and false if the tag was already set (e.g. by a concurrent thread)
     //
     // SAFETY: This must not race any calls to `set_tag`
+    #[inline]
     pub unsafe fn try_set_tag_atomically<const INDEX: u8>(&self) -> bool {
         let pointer_to_underlying = (&self.pointer) as *const *const T as *mut *mut T;
         let atomic = unsafe { AtomicPtr::from_ptr(pointer_to_underlying) };

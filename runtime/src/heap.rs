@@ -122,6 +122,7 @@ impl HeapObject {
     }
 
     /// SAFETY: the pointer needs to point to a valid heap object (including forward pointers and null)
+    #[inline]
     pub unsafe fn as_handle(object: *mut HeapObject) -> HeapObjectHandle {
         let header = unsafe { Self::header(object) };
         match header.info_table_or_forward_pointer() {
@@ -352,6 +353,7 @@ impl Header {
     pub fn is_end_of_block_header(&self) -> bool {
         self.info_table_pointer_with_tags.pointer().is_null()
     }
+    #[inline]
     pub fn info_table_or_forward_pointer(self) -> Either<&'static InfoTable, ForwardPointer> {
         let actual_pointer = self.info_table_pointer_with_tags.pointer();
         // The last bit indicates if this is a forward pointer

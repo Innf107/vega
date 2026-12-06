@@ -305,7 +305,7 @@ unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut He
     if !state.collect_major_heap
         && unsafe { HeapObject::header(heap_object).generation().is_major() }
     {
-        // We won't collect this generation so we just leave it where it is and do as little work as possible.
+        // We won't collect this generation so we just leave it where it as is and do as little work as possible.
         return heap_object;
     }
 
