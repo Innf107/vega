@@ -154,7 +154,12 @@ pub fn collect_garbage(thread_state: &mut ThreadState, force_major_collection: b
                 HeapObjectHandle::Boxed(_) => {
                     panic!("immutable (Boxed) object in remembered set")
                 }
-                HeapObjectHandle::Array(_) | HeapObjectHandle::StaticArray(_) => {}
+                HeapObjectHandle::LargeBoxed(_) => {
+                    panic!("immutable (LargeBoxed) object in remembered set")
+                }
+                HeapObjectHandle::Array(_)
+                | HeapObjectHandle::LargeArray(_)
+                | HeapObjectHandle::StaticArray(_) => {}
             }
             scavenge(&mut gc_state, remembered_object);
 
@@ -337,7 +342,7 @@ unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut He
                 HeapObject::set_header_unsynchronized(
                     to_space_allocation,
                     HeapObject::header(to_space_allocation)
-                        .set_generation(GenerationIndex::MAJOR)
+                        .set_generation(GenerationIndex::Major)
                         // After optimizations, this should be entirely free since we need to modify the header anyway
                         // and it's actually critical since major collections won't actually process the remembered set
                         // and so won't clear the remembered bit directly.
@@ -356,6 +361,51 @@ unsafe fn evacuate(state: &mut GCState, heap_object: *mut HeapObject) -> *mut He
             };
 
             to_space_allocation
+        }
+        HeapObjectHandle::LargeBoxed(_) | HeapObjectHandle::LargeArray(_) => {
+            if settings().evacuation_integrity {
+                cold_path();
+                vega_check_allocation_integrity(heap_object);
+            }
+            let block = unsafe { BlockPointer::from_heap_object_pointer(heap_object) };
+            match unsafe { HeapObject::header(heap_object).generation() } {
+                GenerationIndex::Minor => unsafe {
+                    nursery()
+                        .used_blocks
+                        .lock()
+                        .unwrap()
+                        .get_mut()
+                        .unlink_block(block);
+                },
+                GenerationIndex::Major => unsafe {
+                    major_heap()
+                        .used_blocks
+                        .lock()
+                        .unwrap()
+                        .get_mut()
+                        .unlink_block(block);
+                },
+            }
+            unsafe {
+                major_heap()
+                    .pending_blocks
+                    .lock()
+                    .unwrap()
+                    .get_mut()
+                    .append(block);
+            }
+
+            unsafe {
+                HeapObject::set_header_unsynchronized(
+                    heap_object,
+                    HeapObject::header(heap_object)
+                        .set_generation(GenerationIndex::Major)
+                        // See the small case above for why this is necessary
+                        .without_remembered(),
+                );
+            }
+            // We did not actually move the object so we return it unchanged
+            heap_object
         }
         // If we hit a forward pointer, we don't need to evacuate anything anymore but we do need
         // to relocate it
@@ -388,7 +438,7 @@ unsafe fn scavenge(state: &mut GCState, heap_object: *mut HeapObject) {
                 forward_pointer.to_space_allocation
             )
         }
-        HeapObjectHandle::Boxed(boxed) => {
+        HeapObjectHandle::Boxed(boxed) | HeapObjectHandle::LargeBoxed(boxed) => {
             for i in 0..boxed.layout.boxed_count {
                 unsafe {
                     // this is a pointer to the element (which is itself another pointer to the data segment of a heap object)
@@ -399,7 +449,7 @@ unsafe fn scavenge(state: &mut GCState, heap_object: *mut HeapObject) {
                 };
             }
         }
-        HeapObjectHandle::Array(array) => {
+        HeapObjectHandle::Array(array) | HeapObjectHandle::LargeArray(array) => {
             if array.layout.element_boxed_count > 0 {
                 for element_index in 0..array.length() {
                     for boxed_index in 0..array.layout.element_boxed_count {

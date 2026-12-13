@@ -1,8 +1,4 @@
-use std::{
-    cell::LazyCell,
-    collections::HashSet,
-    sync::Mutex,
-};
+use std::{cell::LazyCell, collections::HashSet, sync::Mutex};
 
 use crate::{
     heap::{HeapObject, HeapObjectHandle},
@@ -88,12 +84,14 @@ pub extern "C" fn vega_debug_recursive_integrity_check(heap_object: *mut HeapObj
             Some(heap_object) => unsafe {
                 vega_check_allocation_integrity(heap_object);
                 match HeapObject::as_handle(heap_object) {
-                    HeapObjectHandle::Boxed(boxed_handle) => {
+                    HeapObjectHandle::Boxed(boxed_handle)
+                    | HeapObjectHandle::LargeBoxed(boxed_handle) => {
                         for i in 0..boxed_handle.layout.boxed_count {
                             pending_objects.push(*boxed_handle.boxed_element(i));
                         }
                     }
-                    HeapObjectHandle::Array(array_handle) => {
+                    HeapObjectHandle::Array(array_handle)
+                    | HeapObjectHandle::LargeArray(array_handle) => {
                         if array_handle.layout.element_boxed_count > 0 {
                             for element_index in 0..array_handle.length() {
                                 for boxed_index in 0..array_handle.layout.element_boxed_count {

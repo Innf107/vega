@@ -1,17 +1,12 @@
-use std::{ffi::c_void, hint::cold_path, sync::Mutex};
+use std::{debug_assert_matches, ffi::c_void, hint::cold_path, sync::Mutex};
 
 use crate::{
     gc::{
-        block::{BLOCK_SIZE, BlockList, BlockPointer},
-        block_allocator, collect_garbage,
-        generations::{major_heap, nursery},
-    },
-    heap::{
+        block::{BLOCK_SIZE, BlockList, BlockPointer, MAX_REGULAR_BLOCK_ALLOCATION_SIZE}, block_allocator, collect_garbage, generations::{major_heap, nursery},
+    }, heap::{
         ArrayHeapObject, GenerationIndex, HEAP_ALIGNMENT, Header, HeapObject, InfoTable,
         round_up_to_heap_alignment,
-    },
-    make_send::UnsafeMakeSend,
-    thread::ThreadState,
+    }, make_send::UnsafeMakeSend, thread::ThreadState,
 };
 
 // I would prefer to manually pass these as references into finish_block, but
@@ -102,6 +97,10 @@ pub fn allocate_generic<State: AllocationState>(
 ) -> *mut HeapObject {
     let allocation_size = round_up_to_heap_alignment(byte_count);
 
+    if allocation_size >= LARGE_OBJECT_THRESHOLD {
+        return allocate_large(state, allocation_size)
+    }
+
     let remaining_size_in_block =
         unsafe { (*state.allocation_limit()).byte_offset_from(*state.allocation_pointer()) };
     if remaining_size_in_block <= allocation_size as isize {
@@ -162,6 +161,11 @@ pub fn allocate_mutator(thread_state: &mut ThreadState, byte_count: usize) -> *m
     )
 }
 
+// The size at which a heap object is counted as large and allocated into its own
+// block.
+// See Note [Large Heap Objects]
+pub const LARGE_OBJECT_THRESHOLD : usize = BLOCK_SIZE / 2;
+
 // Slow path for mtuator allocations. This assumes that the current block has already been exhausted and allocates
 // a new block.
 //
@@ -176,6 +180,13 @@ pub extern "C" fn vega_allocate_slow(
 ) -> *mut HeapObject {
     debug_assert!(allocation_size.is_multiple_of(HEAP_ALIGNMENT));
     
+    debug_assert!(LARGE_OBJECT_THRESHOLD <= MAX_REGULAR_BLOCK_ALLOCATION_SIZE);
+    if allocation_size >= LARGE_OBJECT_THRESHOLD {
+        cold_path();
+        todo!("the frontend needs to handle large allocations by setting the info table's object type to LargeBoxed");
+        return allocate_large(thread_state, allocation_size);
+    }
+
     let previous_allocation_pointer = thread_state.allocation_pointer;
 
     let remaining_size_in_block = unsafe {
@@ -225,6 +236,23 @@ pub extern "C" fn vega_allocate_slow(
     pointer
 }
 
+pub fn allocate_large(state: &mut impl AllocationState, allocation_size: usize) -> *mut HeapObject {
+    debug_assert!(allocation_size.is_multiple_of(HEAP_ALIGNMENT));
+
+    if allocation_size <= MAX_REGULAR_BLOCK_ALLOCATION_SIZE {
+        let block = block_allocator::allocate_block();
+
+        let pointer = block.first_heap_object_pointer();
+        unsafe {
+            nursery().used_blocks.lock().unwrap().get_mut().append(block);
+        }
+        pointer
+    } else {
+
+        todo!()
+    }
+}
+
 /// Allocate a box for the given info table and return a pointer to the (uninitialized) *data*.
 /// To access the heap object header, use [HeapObject::from_data].
 // TODO: eventually we will want to inline this directly into the generated code but
@@ -252,8 +280,8 @@ pub unsafe extern "C" fn vega_allocate_boxed(
         HeapObject::HEADER_SIZE_IN_BYTES + layout.size_in_bytes,
     );
 
-    let header = Header::new(info_table, GenerationIndex::MINOR);
-    debug_assert_eq!(header.generation(), GenerationIndex::MINOR);
+    let header = Header::new(info_table, GenerationIndex::Minor);
+    debug_assert_matches!(header.generation(), GenerationIndex::Minor);
     unsafe {
         HeapObject::set_header_unsynchronized(object_pointer, header);
     }
@@ -277,7 +305,7 @@ pub unsafe fn allocate_uninitialized_array(
         allocate_mutator(thread_state, size_of::<ArrayHeapObject>() + size_in_bytes)
             as *mut ArrayHeapObject;
 
-    let header = Header::new(array_info_table, GenerationIndex::MINOR);
+    let header = Header::new(array_info_table, GenerationIndex::Minor);
     unsafe {
         HeapObject::set_header_unsynchronized(ArrayHeapObject::as_base(object_pointer), header);
         (*object_pointer).length = length_in_elements;
@@ -334,3 +362,19 @@ pub unsafe extern "C" fn vega_allocate_zero_initialized_array(
     };
     ArrayHeapObject::as_base(array)
 }
+
+
+/* Note [Large Heap Objects]
+--------------------------------
+Heap objects that are larger than MAX_REGULAR_BLOCK_ALLOCATION_SIZE need to be allocated into their own large blocks since
+they won't fit into a regular block.
+However, LARGE_OBJECT_THRESHOLD is significantly smaller than MAX_REGULAR_BLOCK_ALLOCATION_SIZE, so
+even objects that would comfortably fit in a block are counted as "large" and receive their own block.
+
+We do this for two reasons:
+1) Large objects don't need to be copied during garbage collection.
+   The GC only needs to unlink and relink their blocks which is significantly faster.
+2) If a thread allocates a large block, it is unlikely that it will still fit in the current allocation block.
+   If we instead give it its own block, we don't need to throw away the current allocation and ultimately waste 
+   less unused memory in the objects new block than we would by throwing away the current allocation block. 
+*/

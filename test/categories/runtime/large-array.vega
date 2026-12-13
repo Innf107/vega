@@ -1,0 +1,25 @@
+import internal:Internal
+import std:Array
+import std:ArrayView
+
+sum : Array(Array(Box(Int))) -> Int
+sum(array) = {
+    let innerSums = ArrayView.map(Array.view(array), \inner -> ArrayView.sum(ArrayView.map(Array.view(inner), unbox)))
+    ArrayView.sum(innerSums)
+}
+
+main : () -> ()
+main() = {
+    let array1 = Array.generate(8000, \i -> Array.generate(2048, \j -> box(1)))
+    Internal.collectGarbage(False)
+    let sum1 = sum(array1)
+
+    let array2 = Array.generate(8000, \i -> Array.generate(2048, \j -> box(1)))
+    Internal.collectGarbage(True)
+    let nextSum1 = sum(array1)
+    let sum2 = sum(array2)
+
+    Internal.debugInt(sum1 + nextSum1 + sum2)
+}
+
+

@@ -23,6 +23,9 @@ data ObjectType
     = Boxed
     | Array
     | StaticArray
+    | LargeBoxed
+    | LargeArray
+    | Null
     deriving stock (Generic)
     deriving (ToLLVMConstant) via CEnum ObjectType
 

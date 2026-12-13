@@ -1,4 +1,4 @@
-use std::{debug_assert_matches, ptr::NonNull};
+use std::{debug_assert_matches, num::NonZeroUsize, ptr::NonNull};
 
 use crate::heap::{Header, HeapObject};
 use std::fmt::Debug;
@@ -6,9 +6,17 @@ use std::fmt::Debug;
 pub const BLOCK_SIZE: usize = 4096;
 const BLOCK_DESCRIPTOR_MASK: usize = !(BLOCK_SIZE - 1);
 
+pub const MAX_REGULAR_BLOCK_ALLOCATION_SIZE: usize = BLOCK_SIZE - size_of::<BlockDescriptor>();
+
+pub enum BlockSize {
+    Regular,
+    Large(NonZeroUsize),
+}
+
 pub struct BlockDescriptor {
     pub next: Option<BlockPointer>,
     pub previous: Option<BlockPointer>,
+    pub size: BlockSize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,6 +241,36 @@ impl BlockList {
         match &self.contents {
             None => {}
             Some(non_empty) => non_empty.for_blocks(action),
+        }
+    }
+
+    // Remove a block from this block list.
+    // The block needs to be part of this block list, but that invariant is not checked.
+    pub unsafe fn unlink_block(&mut self, block: BlockPointer) {
+        match &mut self.contents {
+            None => panic!("Trying to remove block from empty block list"),
+            Some(non_empty) => unsafe {
+                if non_empty.first == block {
+                    debug_assert_matches!((*block.descriptor()).previous, None);
+                    match (*block.descriptor()).next {
+                        // we removed the only block
+                        None => self.contents = None,
+                        Some(new_first) => {
+                            non_empty.first = new_first;
+                        }
+                    }
+                } else if non_empty.last == block {
+                    debug_assert_matches!((*block.descriptor()).next, None);
+                    match (*block.descriptor()).previous {
+                        // we removed the only block
+                        None => self.contents = None,
+                        Some(new_last) => {
+                            non_empty.last = new_last;
+                        }
+                    }
+                }
+                block.unlink();
+            },
         }
     }
 }

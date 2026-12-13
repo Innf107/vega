@@ -53,7 +53,9 @@ impl HeapObject {
     pub unsafe fn object_type_description(object: *mut HeapObject) -> &'static str {
         match unsafe { HeapObject::as_handle(object) } {
             HeapObjectHandle::Boxed(_) => "Boxed",
+            HeapObjectHandle::LargeBoxed(_) => "LargeBoxed",
             HeapObjectHandle::Array(_) => "Array",
+            HeapObjectHandle::LargeArray(_) => "LargeArray",
             HeapObjectHandle::StaticArray(_) => "StaticArray",
             HeapObjectHandle::ForwardPointer(_) => "ForwardPointer",
             HeapObjectHandle::Null => "Null",
@@ -67,7 +69,19 @@ impl HeapObject {
                 "[size={}, boxed={}]",
                 handle.layout.size_in_bytes, handle.layout.boxed_count
             ),
+            HeapObjectHandle::LargeBoxed(handle) => format!(
+                "[size={}, boxed={}]",
+                handle.layout.size_in_bytes, handle.layout.boxed_count
+            ),
             HeapObjectHandle::Array(handle) => {
+                format!(
+                    "[count={}, element_stride={}, element_boxed={}]",
+                    handle.length(),
+                    handle.layout.element_stride_in_bytes,
+                    handle.layout.element_boxed_count
+                )
+            }
+            HeapObjectHandle::LargeArray(handle) => {
                 format!(
                     "[count={}, element_stride={}, element_boxed={}]",
                     handle.length(),
@@ -132,10 +146,22 @@ impl HeapObject {
                     let layout = unsafe { &info_table.layout.boxed };
                     HeapObjectHandle::Boxed(BoxedHandle { object, layout })
                 }
+                ObjectType::LargeBoxed => {
+                    let layout = unsafe {&info_table.layout.boxed};
+                    HeapObjectHandle::LargeBoxed(BoxedHandle { object, layout })
+                }
                 ObjectType::Array => {
                     let array_object = unsafe { HeapObject::as_array_object_unchecked(object) };
                     let layout = unsafe { &info_table.layout.array };
                     HeapObjectHandle::Array(ArrayHandle {
+                        object: array_object,
+                        layout,
+                    })
+                }
+                ObjectType::LargeArray => {
+                    let array_object = unsafe { HeapObject::as_array_object_unchecked(object) };
+                    let layout = unsafe { &info_table.layout.array };
+                    HeapObjectHandle::LargeArray(ArrayHandle {
                         object: array_object,
                         layout,
                     })
@@ -158,7 +184,9 @@ impl HeapObject {
     pub unsafe fn total_stride(object: *mut HeapObject) -> usize {
         match unsafe { HeapObject::as_handle(object) } {
             HeapObjectHandle::Boxed(boxed_handle) => boxed_handle.stride(),
+            HeapObjectHandle::LargeBoxed(boxed_handle) => boxed_handle.stride(),
             HeapObjectHandle::Array(array_handle) => array_handle.stride(),
+            HeapObjectHandle::LargeArray(array_handle) => array_handle.stride(),
             HeapObjectHandle::StaticArray(static_array_handle) => static_array_handle.stride(),
             HeapObjectHandle::Null => {
                 // There isn't really a *good* reason to call total_size on something that could be Null but there might eventually
@@ -176,7 +204,9 @@ impl HeapObject {
 /// In particular, this will allow certain operations only on certain kinds of heap objects
 pub enum HeapObjectHandle {
     Boxed(BoxedHandle),
+    LargeBoxed(BoxedHandle),
     Array(ArrayHandle),
+    LargeArray(ArrayHandle),
     StaticArray(StaticArrayHandle),
     ForwardPointer(ForwardPointer),
     Null,
@@ -376,9 +406,9 @@ impl Header {
             .info_table_pointer_with_tags
             .get_tag::<GENERATION_TAG>()
         {
-            GenerationIndex::MAJOR
+            GenerationIndex::Major
         } else {
-            GenerationIndex::MINOR
+            GenerationIndex::Minor
         }
     }
     pub fn set_generation(self, generation: GenerationIndex) -> Self {
@@ -414,18 +444,21 @@ impl Header {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct GenerationIndex {
-    is_major: bool,
+#[repr(u8)]
+pub enum GenerationIndex {
+    Minor = 0,
+    Major = 1,
 }
 impl GenerationIndex {
     pub fn as_usize(self) -> usize {
-        if self.is_major { 1 } else { 0 }
+        self as usize
     }
     pub fn is_major(self) -> bool {
-        self.is_major
+        match self {
+            GenerationIndex::Minor => false,
+            GenerationIndex::Major => true
+        }
     }
-    pub const MAJOR: Self = GenerationIndex { is_major: true };
-    pub const MINOR: Self = GenerationIndex { is_major: false };
 }
 
 #[repr(C)]
@@ -465,6 +498,10 @@ pub enum ObjectType {
     Array,
     // StaticArray also uses the regular ArrayLayout
     StaticArray,
+    // Large object types use the regular layouts but are treated differently by the GC
+    // (See Note [Large Heap Objects] in src/allocation.rs)
+    LargeBoxed,
+    LargeArray,
     // Object type for boxed pointers that don't actually point
     // to real heap objects.
     // INVARIANT: STATIC_NULL_INFO_TABLE is the only info table with a Null tag
