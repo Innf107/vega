@@ -6,17 +6,12 @@ use std::fmt::Debug;
 pub const BLOCK_SIZE: usize = 4096;
 const BLOCK_DESCRIPTOR_MASK: usize = !(BLOCK_SIZE - 1);
 
-pub const MAX_REGULAR_BLOCK_ALLOCATION_SIZE: usize = BLOCK_SIZE - size_of::<BlockDescriptor>();
+pub const GIANT_OBJECT_THRESHOLD: usize = BLOCK_SIZE - size_of::<BlockDescriptor>();
 
-pub enum BlockSize {
-    Regular,
-    Large(NonZeroUsize),
-}
-
+#[repr(C)]
 pub struct BlockDescriptor {
     pub next: Option<BlockPointer>,
     pub previous: Option<BlockPointer>,
-    pub size: BlockSize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

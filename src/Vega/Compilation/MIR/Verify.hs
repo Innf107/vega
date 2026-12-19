@@ -300,12 +300,14 @@ verifyTerminator = \case
     MIR.Unreachable -> pure ()
     MIR.Jump block arguments -> do
         checkBlockArguments block arguments
-    MIR.SwitchInt{var, cases = _} -> do
+    MIR.SwitchInt{var, cases, default_} -> do
         repOf var >>= \case
             Nothing -> pure ()
             Just (PrimitiveRep (IntRep _)) -> pure ()
             Just otherRep -> verificationError $ pretty var <> ": Non-integer representation in SwitchInt: " <> pretty otherRep
-    -- TODO: verify that the targets actually exist
+        for_ cases \(_, block, arguments) -> do
+            checkBlockArguments block (viaList arguments)
+        for_ @Maybe default_ \(block, arguments) -> checkBlockArguments block (viaList arguments)
     MIR.TailCallDirect{functionName, arguments = _, returnRepresentation} -> do
         -- TODO: verify that the function exists and the arguments are correct
         MkVerifyState{returnRepresentation = ownReturnRepresentation} <- get

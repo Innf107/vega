@@ -1,3 +1,4 @@
+-- type: print(idk)
 import internal:Internal
 import std:Array
 import std:ArrayView

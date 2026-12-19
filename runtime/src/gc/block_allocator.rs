@@ -7,7 +7,7 @@ use std::{
 use libc::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE, mmap};
 
 use crate::{
-    gc::block::{BLOCK_SIZE, BlockDescriptor, BlockList, BlockPointer, BlockSize},
+    gc::block::{BLOCK_SIZE, BlockDescriptor, BlockList, BlockPointer},
     heap::{Header, HeapObject},
     make_send::UnsafeMakeSend,
     settings::settings,
@@ -63,7 +63,6 @@ pub fn allocate_block() -> BlockPointer {
                 let descriptor = BlockDescriptor {
                     previous: None,
                     next: None,
-                    size: BlockSize::Regular,
                 };
                 unsafe { *block.descriptor() = descriptor };
 

@@ -230,6 +230,7 @@ compileBodyWith onReturn block statements returnExpr = case statements of
 
         addJoinPoint name joinPointBlock.descriptor
 
+        -- TODO: i don't think this is correct?
         compileBody joinPointBlock joinPointStatements joinPointReturnExpr
 
         compileBodyWith onReturn block rest returnExpr
@@ -301,6 +302,7 @@ compileLet block local representation = \case
 
         cases <- for (HashMap.toList cases) \(index, (parameters, bodyStatements, bodyExpr)) -> do
             targetBlock <- newBlock []
+            let jumpDescriptor = targetBlock.descriptor
             targetBlock <- execState targetBlock $ forIndexed_ parameters \name productIndex -> do
                 targetBlock <- get
                 parameterVariable <- newVarFromName name
@@ -311,7 +313,7 @@ compileLet block local representation = \case
                         _ -> [MIR.SumConstructorPath index, MIR.ProductFieldPath productIndex]
                 let fieldRepresentation = MIR.representationAtPath scrutineeRepresentation path
                 registerVariable name parameterVariable fieldRepresentation
-                targetBlockBuilder <-
+                targetBlock <-
                     addInstruction
                         targetBlock
                         ( MIR.AccessField
@@ -321,7 +323,7 @@ compileLet block local representation = \case
                             , fieldRepresentation
                             }
                         )
-                put targetBlockBuilder
+                put targetBlock
 
             joinVar <- newVar "join"
             targetBlock <-
@@ -333,12 +335,13 @@ compileLet block local representation = \case
 
             finish targetBlock (MIR.Jump continuationBlock.descriptor [joinVar])
 
-            pure (index, targetBlock.descriptor)
+            pure (index, jumpDescriptor)
 
         default_ <- case default_ of
             Nothing -> pure Nothing
             Just (statements, expr) -> do
                 targetBlock <- newBlock []
+                let jumpDescriptor = targetBlock.descriptor
                 joinVar <- newVar "join"
                 targetBlockBuilder <-
                     compileBodyWith
@@ -348,7 +351,7 @@ compileLet block local representation = \case
                         expr
 
                 finish targetBlockBuilder (MIR.Jump{block = continuationBlock.descriptor, arguments = [joinVar]})
-                pure $ Just (targetBlock.descriptor, [])
+                pure $ Just (jumpDescriptor, [])
 
         tagVar <- newVar "tag"
         block <- addInstruction block (MIR.LoadSumTag{var = tagVar, sum = scrutinee})
@@ -367,6 +370,7 @@ compileLet block local representation = \case
 
         cases <- fromList <$> for (HashMap.toList intCases) \(int, (bodyStatements, body)) -> do
             targetBlock <- newBlock []
+            let jumpDescriptor = targetBlock.descriptor
 
             joinVar <- newVar "join"
             targetBlock <-
@@ -376,9 +380,10 @@ compileLet block local representation = \case
                     bodyStatements
                     body
             finish targetBlock (MIR.Jump{block = continuationBlock.descriptor, arguments = [joinVar]})
-            pure (int, targetBlock.descriptor, [])
+            pure (int, jumpDescriptor, [])
         default_ <- for @Maybe default_ \(bodyStatements, body) -> do
             targetBlock <- newBlock []
+            let jumpDescriptor = targetBlock.descriptor
             joinVar <- newVar "join"
             targetBlock <-
                 compileBodyWith
@@ -387,7 +392,7 @@ compileLet block local representation = \case
                     bodyStatements
                     body
             finish targetBlock (MIR.Jump{block = continuationBlock.descriptor, arguments = [joinVar]})
-            pure (targetBlock.descriptor, [])
+            pure (jumpDescriptor, [])
         finish block (MIR.SwitchInt {
             var = scrutinee,
             cases,
@@ -444,11 +449,11 @@ compileReturn block expr = do
             block <- addInstruction block (MIR.LoadSumTag tag scrutinee)
 
             targetBlocks <- for (HashMap.toList cases) \(index, (parameters, bodyStatements, bodyExpr)) -> do
-                targetBlockBuilder <- newBlock []
-                let targetBlockDescriptor = targetBlockBuilder.descriptor
+                targetBlock <- newBlock []
+                let jumpDescriptor = targetBlock.descriptor
 
-                targetBlockBuilder <- execState targetBlockBuilder $ forIndexed_ parameters \name productIndex -> do
-                    targetBlockBuilder <- get
+                targetBlock <- execState targetBlock $ forIndexed_ parameters \name productIndex -> do
+                    targetBlock <- get
                     parameterVariable <- newVarFromName name
 
                     let path = case parameters of
@@ -457,9 +462,9 @@ compileReturn block expr = do
                             _ -> [MIR.SumConstructorPath index, MIR.ProductFieldPath productIndex]
                     let fieldRepresentation = MIR.representationAtPath scrutineeRepresentation path
                     registerVariable name parameterVariable fieldRepresentation
-                    targetBlockBuilder <-
+                    targetBlock <-
                         addInstruction
-                            targetBlockBuilder
+                            targetBlock
                             ( MIR.AccessField
                                 { var = parameterVariable
                                 , path
@@ -467,17 +472,17 @@ compileReturn block expr = do
                                 , fieldRepresentation
                                 }
                             )
-                    put targetBlockBuilder
+                    put targetBlock
 
-                compileBody targetBlockBuilder bodyStatements bodyExpr
+                compileBody targetBlock bodyStatements bodyExpr
 
-                pure (index, targetBlockDescriptor, [])
+                pure (index, jumpDescriptor, [])
 
             defaultBlock <- for default_ \(defaultStatements, defaultExpr) -> do
                 defaultBlockBuilder <- newBlock []
-                let defaultBlockDescriptor = defaultBlockBuilder.descriptor
+                let jumpDescriptor = defaultBlockBuilder.descriptor
                 compileBody defaultBlockBuilder defaultStatements defaultExpr
-                pure (defaultBlockDescriptor, [])
+                pure (jumpDescriptor, [])
 
             finish block (MIR.SwitchInt{var = tag, cases = fromList targetBlocks, default_ = defaultBlock})
         Core.IntCase{scrutinee, intCases, default_} -> do

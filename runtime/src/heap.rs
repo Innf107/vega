@@ -329,35 +329,39 @@ pub struct InfoTable {
 }
 
 /*
-Layout:
+Note [Heap Object Layout]
+-------------------------------------
 
 Normal heap object:
 ```rs
-64                  3            2            1   0
-┌───────────────────┬────────────┬────────────┬───┐
-│info table pointer │ remembered │ generation │ 0 │
-└───────────────────┴────────────┴────────────┴───┘
+64     63      62  48                  3            2            1   0
+┌──────┬───────┬───┬───────────────────┬────────────┬────────────┬───┐
+│large │ giant │ 0 │info table pointer │ remembered │ generation │ 0 │
+└──────┴───────┴───┴───────────────────┴────────────┴────────────┴───┘
 ```
 Forward pointer:
 ```rs
-64                  3                       1   0
-┌───────────────────┬───────────────────────┬───┐
-│ forward pointer   │ (unused)              │ 1 │
-└───────────────────┴───────────────────────┴───┘
+64     48                   3                       1   0
+┌───────┬───────────────────┬───────────────────────┬───┐
+│ 0     │ forward pointer   │ (unused)              │ 1 │
+└───────┴───────────────────┴───────────────────────┴───┘
 ```
 
 See Note [Remembered set representation] in crate::gc::remembered_set for details
 about the 'remembered' bit.
+And Note [Large Heap Objects] for details about the large and giant bits
 */
 
-const FORWARD_POINTER_TAG: u8 = 0;
-const GENERATION_TAG: u8 = 1;
-const REMEMBERED_TAG: u8 = 2;
+const FORWARD_POINTER_TAG: i8 = 0;
+const GENERATION_TAG: i8 = 1;
+const REMEMBERED_TAG: i8 = 2;
+const LARGE_TAG: i8 = -1;
+const GIANT_TAG: i8 = -2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Header {
-    info_table_pointer_with_tags: TaggedPointer<InfoTable, HEAP_ALIGNMENT>,
+    info_table_pointer_with_tags: TaggedPointer<InfoTable, HEAP_ALIGNMENT,2>,
 }
 impl Header {
     pub fn new(info_table: &'static InfoTable, generation: GenerationIndex) -> Self {
@@ -441,6 +445,13 @@ impl Header {
                 .try_set_tag_atomically::<REMEMBERED_TAG>()
         }
     }
+}
+
+#[repr(u8)]
+pub enum HeapObjectSize {
+    Regular = 0,
+    Large = 0b10,
+    Giant = 0b11,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -546,3 +557,42 @@ fn round_up_to_heap_alignment_test() {
     assert_eq!(round_up_to_heap_alignment(2), 8);
     assert_eq!(round_up_to_heap_alignment(1236), 1240);
 }
+
+/* Note [Large Heap Objects]
+--------------------------------
+Heap objects come in three sizes:
+- Regular objects (smaller than LARGE_OBJECT_THRESHOLD) are packed into a normal block and copied
+  between blocks during garbage collection as usual.
+- Large objects (larger than LARGE_OBJECT_THRESHOLD (~half the size of a block) but smaller than GIANT_OBJECT_THRESHOLD)
+  each receive their own (regular) block.
+  This is important for two reasons:
+  1) Copying large objects during garbage collection would be expensive.
+     This way, the GC only needs to unlink and relink their blocks which is significantly faster.
+  2) If a thread allocates a large object, it is unlikely that it will still fit in the current allocation block.
+     If we instead give it its own block, we don't need to throw away the current allocation and ultimately waste 
+     less unused memory in the objects new block than we would by trying to allocate it normally and throwing away
+     the current allocation block. 
+- Giant objects (larger than GIANT_OBJECT_THRESHOLD (the amount of usable memory in an empty block)) do not fit into a regular block.
+  These are instead allocated into their own GiantBlock, that may be arbitrarily large.
+  Both the nursery and major heap track these separately.
+
+The large/giant distinction is important because allocating giant objects blocks is significantly more expensive.
+Large objects reuse the regular block allocator and 
+
+The layout of the large and giant bits in heap object headers looks like this
+
+┌───────┬───────┬─────────────┐
+│ large │ giant │ actual size │
+├───────┼───────┼─────────────┤
+│ 0     │ 0     │ regular     │
+├───────┼───────┼─────────────┤
+│ 1     │ 0     │ large       │
+├───────┼───────┼─────────────┤
+│ 1     │ 1     │ giant       │
+├───────┼───────┼─────────────┤
+│ 0     │ 1     │ (invalid)   │
+└───────┴───────┴─────────────┘
+
+This means that it's possible whether an object is giant or large by testing only the large bit.
+
+*/

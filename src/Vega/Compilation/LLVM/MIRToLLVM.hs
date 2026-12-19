@@ -1449,7 +1449,6 @@ getOrRegisterBlock descriptor = do
                 layout <- Layout.representationLayout mirRepresentation
                 compoundPhi <- Layout.buildCompoundPhi builder layout (renderVariable mirVariable)
                 insertVarMapping mirVariable compoundPhi layout
-                trace Debug . pretty =<< lookupVarValue mirVariable
                 pure (MkCompoundPhi compoundPhi)
             modify
                 ( \state -> state

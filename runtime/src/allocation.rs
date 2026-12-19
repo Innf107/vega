@@ -2,7 +2,7 @@ use std::{debug_assert_matches, ffi::c_void, hint::cold_path, sync::Mutex};
 
 use crate::{
     gc::{
-        block::{BLOCK_SIZE, BlockList, BlockPointer, MAX_REGULAR_BLOCK_ALLOCATION_SIZE}, block_allocator, collect_garbage, generations::{major_heap, nursery},
+        block::{BLOCK_SIZE, BlockList, BlockPointer, GIANT_OBJECT_THRESHOLD}, block_allocator, collect_garbage, generations::{major_heap, nursery},
     }, heap::{
         ArrayHeapObject, GenerationIndex, HEAP_ALIGNMENT, Header, HeapObject, InfoTable,
         round_up_to_heap_alignment,
@@ -180,7 +180,6 @@ pub extern "C" fn vega_allocate_slow(
 ) -> *mut HeapObject {
     debug_assert!(allocation_size.is_multiple_of(HEAP_ALIGNMENT));
     
-    debug_assert!(LARGE_OBJECT_THRESHOLD <= MAX_REGULAR_BLOCK_ALLOCATION_SIZE);
     if allocation_size >= LARGE_OBJECT_THRESHOLD {
         cold_path();
         todo!("the frontend needs to handle large allocations by setting the info table's object type to LargeBoxed");
@@ -236,10 +235,10 @@ pub extern "C" fn vega_allocate_slow(
     pointer
 }
 
-pub fn allocate_large(state: &mut impl AllocationState, allocation_size: usize) -> *mut HeapObject {
+pub fn allocate_large(state: &mut impl AllocationState) -> *mut HeapObject {
     debug_assert!(allocation_size.is_multiple_of(HEAP_ALIGNMENT));
 
-    if allocation_size <= MAX_REGULAR_BLOCK_ALLOCATION_SIZE {
+    if allocation_size <= GIANT_OBJECT_THRESHOLD {
         let block = block_allocator::allocate_block();
 
         let pointer = block.first_heap_object_pointer();
@@ -251,6 +250,10 @@ pub fn allocate_large(state: &mut impl AllocationState, allocation_size: usize) 
 
         todo!()
     }
+}
+
+pub fn allocate_giant(state: &mut impl AllocationState, allocation_size: usize) -> *mut HeapObject {
+
 }
 
 /// Allocate a box for the given info table and return a pointer to the (uninitialized) *data*.
@@ -363,18 +366,3 @@ pub unsafe extern "C" fn vega_allocate_zero_initialized_array(
     ArrayHeapObject::as_base(array)
 }
 
-
-/* Note [Large Heap Objects]
---------------------------------
-Heap objects that are larger than MAX_REGULAR_BLOCK_ALLOCATION_SIZE need to be allocated into their own large blocks since
-they won't fit into a regular block.
-However, LARGE_OBJECT_THRESHOLD is significantly smaller than MAX_REGULAR_BLOCK_ALLOCATION_SIZE, so
-even objects that would comfortably fit in a block are counted as "large" and receive their own block.
-
-We do this for two reasons:
-1) Large objects don't need to be copied during garbage collection.
-   The GC only needs to unlink and relink their blocks which is significantly faster.
-2) If a thread allocates a large block, it is unlikely that it will still fit in the current allocation block.
-   If we instead give it its own block, we don't need to throw away the current allocation and ultimately waste 
-   less unused memory in the objects new block than we would by throwing away the current allocation block. 
-*/

@@ -1,0 +1,14 @@
+-- type: print(1001)
+import internal:Internal (debugInt)
+
+main : () -> ()
+main() = {
+    let x = match True {
+        False -> 1000
+        True ->  match False {
+            False -> 1001
+            True -> 1002
+        }
+    }
+    debugInt(x)
+}

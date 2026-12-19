@@ -105,9 +105,11 @@ void replaceReadsFromPointer(unsigned byteOffsetFromBase,
                 // alloca so we can just ignore it.
                 continue;
             }
+        } else if (isa<PHINode>(instruction)) {
+            llvm::reportFatalInternalError("TODO(shadow stack): replace phis in preprocessing");
         } else {
             llvm::reportFatalUsageError(
-                Twine("sret (or sret-derived) pointer '" +
+                Twine("shadow stack: sret (or sret-derived) pointer '" +
                     Twine(pointerToReplace->getName()) +
                     "' used in non-replacable instruction: " +
                     renderInstruction(instruction)));
