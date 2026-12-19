@@ -2,6 +2,7 @@ import internal:Internal (unsafeUninitializedMutableArray, arrayLength, mutableA
                         unsafeWriteMutableArray, unsafeReadMutableArray, unsafeMutableArrayContents, offsetPointerBytes)
 import std:Panic (panic)
 import std:Array
+import std:Maybe(Maybe, Just, Nothing)
 import std:Ref (Ref)
 import std:Ref
 import std:Int
@@ -70,6 +71,24 @@ push(arrayList, element) = {
     reserveCapacity(arrayList, 1)
     unsafeWrite(arrayList, Ref.read(filled), element)
     Ref.write(filled, Ref.read(filled) + 1)
+}
+
+pop : forall a. ArrayList(a) -> Maybe(a)
+pop(ArrayList({buffer, filled})) = {
+    -- We don't currently shrink array lists
+    let lengthBefore = Ref.read(filled)
+
+    if lengthBefore == 0 then {
+        Nothing
+    } else {
+        let currentBuffer = Ref.read(buffer)
+        let element = Array.readMutable(currentBuffer, lengthBefore - 1)
+        Ref.write(filled, lengthBefore - 1)
+
+        Just(element)
+        -- TODO: we also need to zero the returned element (or at least its boxed section)
+        -- so that we don't leak memory
+    }
 }
 
 pushArray : forall a. (ArrayList(a), Array(a)) -> ()

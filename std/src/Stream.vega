@@ -1,5 +1,6 @@
 import std:OutArray
 import std:OutArray (OutArray)
+import std:Int
 
 -- TODO: this should also take an effect parameter
 data Stream(a) = Stream({
@@ -15,8 +16,27 @@ data SizeHint = Unbounded | Bounded(Int)
 consumeStep : forall a. (Stream(a), OutArray(a)) -> ()
 consumeStep(Stream(stream), outArray) = stream.run(outArray)
 
+consumeStepToArray : forall a. (Stream(a), Int) -> Array(a)
+consumeStepToArray(Stream(stream), maxBufferSize) = {
+    let size = match stream.sizeHint {
+        Unbounded -> maxBufferSize
+        Bounded(hintedSize) -> Int.min(maxBufferSize, hintedSize)
+    }
+    OutArray.withOutArray(size, \outArray -> {
+        consumeStep(Stream(stream), outArray)
+    })
+}
+
 sizeHint : forall a. Stream(a) -> SizeHint
 sizeHint(Stream(stream)) = stream.sizeHint
+
+-- Attach a different size hint to a stream.
+--
+-- Note that this does not copy the stream.
+-- The returned stream is an alias of the previous one that refers to the same underlying data source,
+-- just with a different size hint.
+withSizeHint : forall a. (Stream(a), SizeHint) -> Stream(a)
+withSizeHint(Stream({run, sizeHint=_}), newHint) = Stream({run = run, sizeHint = newHint})
 
 -- Create an infinite stream that always repeats the same value
 repeat : forall a. a -> Stream(a)

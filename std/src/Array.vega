@@ -124,6 +124,10 @@ drop : forall a. (Array(a), Int) -> Array(a)
 drop(array, prefixSize) = generate(Int.max(0, length(array) - prefixSize), \index -> unsafeRead(array, index + prefixSize))
 
 -- O(n)
+freeze : forall a. MutableArray(a) -> Array(a)
+freeze(mutable) = generate(lengthMutable(mutable), \index -> unsafeReadMutableArray(mutable, index))
+
+-- O(n)
 mutableCopy : forall a. Array(a) -> MutableArray(a)
 mutableCopy(array) = generateMutable(length(array), \index -> unsafeRead(array, index))
 

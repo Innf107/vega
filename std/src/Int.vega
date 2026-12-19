@@ -1,7 +1,12 @@
 import internal:Internal(uint8ToInt, debugInt, unsafeRem, replicateMutableArray, unsafeWriteMutableArray, unsafeFreezeArray, arrayLength, mutableArrayLength, intToUInt8)
 import std:String (unsafeFromByteArraySlice)
+import std:String
+import std:UInt8
+import std:ArrayView
 import std:Ordering (Ordering, Less, Equal, Greater)
 import std:Ordering
+import std:Panic (panic)
+import std:Panic (panicAll)
 
 toString : Int -> String
 toString(x) = {
@@ -38,6 +43,34 @@ toString(x) = {
                 offset = mutableArrayLength(buffer) - stringLength,
                 length = stringLength
             })
+    }
+}
+
+-- TODO: handle overflows more gracefully
+parse : String -> Int
+parse(string) = {
+    if String.length(string) == 0 then {
+        panic("std:Int:parse: empty input")
+    } else {}
+
+    let (prefix, actualNumber) = match String.read(string, 0) {
+        -- '-'
+        45u8 -> (-1, String.drop(string, 1))
+        -- '+'
+        43u8 -> (1, String.drop(string, 1))
+        _ -> (1, string)
+    }
+    if String.length(actualNumber) == 0 && UInt8.equal(String.read(actualNumber, 0), 48u8) then {
+        0
+    } else {
+        ArrayView.foldl(String.view(actualNumber), 0, \soFar nextDigit -> {
+            let value = uint8ToInt(nextDigit) - 48
+            if (value < 0 || value > 9) then {
+                panicAll([ "std:Int:parse: invalid digit '", String.fromByteArray([nextDigit]) , "'"])
+            } else {
+                10 * soFar + value
+            }
+        })
     }
 }
 

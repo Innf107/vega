@@ -211,33 +211,29 @@ findByteIndexWhere(String({content, offset, length}), condition) = {
     go(offset)
 }
 
--- O(1)
-take : (String, Int) -> String
-take(string, takenLength) = {
-    let String({content, length, offset}) = string
-    if takenLength > length then {
-        string
-    } else if takenLength < 0 then {
-        -- TODO: it might be nice to have a dedicated singular empty string
-        -- but we can't define that currently since we can't have top-level value bindings
-        String({content = content, length = 0, offset = offset})
-    } else {
-        String({content = content, length = takenLength, offset = offset})
-    }
+substring : (String, Int, Int) -> String
+substring(String(string), offset, length) = {
+    let newOffset = string.offset + offset
+    let newLength = Int.min(string.length - offset, length)
+    if newLength <= 0 then ""
+    else String({ content = string.content, offset = newOffset, length = newLength })
 }
 
 -- O(1)
+take : (String, Int) -> String
+take(string, takenLength) = substring(string, 0, takenLength)
+
+-- O(1)
+takeEnd : (String, Int) -> String
+takeEnd(string, takenLength) = substring(string, length(string) - takenLength, takenLength)
+
+-- O(1)
 drop : (String, Int) -> String
-drop(string, droppedLength) = {
-    let String({content, length, offset}) = string
-    if droppedLength > length then {
-        String({content = content, length = 0, offset = offset})
-    } else if droppedLength < 0 then {
-        string
-    } else {
-        String({content = content, length = length - droppedLength, offset = offset + droppedLength})
-    }
-}
+drop(string, droppedLength) = substring(string, droppedLength, length(string) - droppedLength)
+
+-- O(1)
+dropEnd : (String, Int) -> String
+dropEnd(string, droppedLength) = substring(string, 0, length(string) - droppedLength)
 
 -- Split the string at the first occurence of the given byte.
 -- Neither of the returned halves will contain the split byte.

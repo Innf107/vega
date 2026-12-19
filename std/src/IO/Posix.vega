@@ -41,7 +41,6 @@ writeString : (FileDescriptor, String) -> ()
 writeString(fileDescriptor, String({content, offset, length})) = writeBytes(fileDescriptor, content, offset, length)
 
 
-
 writeStream : (FileDescriptor, Stream(UInt8)) -> ()
 writeStream(fileDescriptor, stream) = {
     -- There is probably a good value to choose here. No idea if this is it
@@ -145,15 +144,10 @@ open(path, openMode) = {
         ReadWrite -> 2i32
         Append -> 1024i32
     }
-    let fd = String.unsafeWithCString(path, \pathCString -> {
+    let fd = Error.handleNegativeErrno("std:IO/Posix:open", String.unsafeWithCString(path, \pathCString -> {
         Raw.open(pathCString, openFlags)
-    })
-    if int32ToInt(fd) < 0 then {
-        -- TODO: escape the string
-        panic(String.append(String.append(String.append("Unable to open file '", path), "'. Error code: "), Int.toString(0 - int32ToInt(fd))))
-    } else {
-        FileDescriptor(fd)
-    }
+    }))
+    FileDescriptor(fd)
 }
 
 close : FileDescriptor -> ()
